@@ -8,11 +8,10 @@ C:\Program Files\Common Files\VST3 and rescan plug-ins in your DAW.
 The system folder may require administrator approval. If your DAW scans
 per-user VST3 plug-ins, you can use %LOCALAPPDATA%\Programs\Common\VST3.
 
-In Superior Drummer 3, set the output of the kick mic channel or kick bus
-to a dedicated stereo output pair. Enable that output in your DAW and put
-Click Tamer on its return track. A kick close mic or kick-only bus gives
-you independent control over the attack. Bypass the SD3 tape insert while
-comparing the two effects.
+Insert Click Tamer on a kick track or kick-only bus so you can shape the
+attack independently of the rest of the kit. If your drum instrument uses
+multiple outputs, route the kick to a dedicated return in your DAW and
+insert Click Tamer there.
 
 FIRST PASS
 
