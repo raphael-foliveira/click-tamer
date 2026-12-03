@@ -18,15 +18,17 @@ namespace {
 constexpr int width = 600, height = 232;
 constexpr wchar_t windowClass[] = L"ClickTamerEditor_2C771D4E";
 const ViewRect initialRect(0, 0, width, height);
-const Color background(19, 23, 24), panel(27, 33, 34), stroke(51, 62, 61);
-const Color ink(234, 239, 232), muted(156, 173, 168), accent(181, 234, 135);
+const Color chassis(32, 42, 42), rail(35, 47, 48), railEdge(74, 88, 87);
+const Color paper(237, 231, 214), ink(37, 52, 51), muted(168, 187, 181);
+const Color accent(1, 103, 90), mint(158, 237, 215), amber(248, 199, 131);
 constexpr std::array<unsigned, 7> order { emphasis, threshold, frequency, output, shape, oversampling, bypass };
 constexpr std::array<const wchar_t*, 4> names { L"Emphasis", L"Threshold", L"Shelf frequency", L"Output" };
 
 void label(Graphics& canvas, const wchar_t* value, float x, float y, float w, float h,
-           float size, Color color, bool bold = false, bool centered = false)
+           float size, Color color, bool bold = false, bool centered = false,
+           const wchar_t* family = L"Segoe UI")
 {
-    Font font(L"Segoe UI", size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+    Font font(family, size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
     SolidBrush brush(color);
     StringFormat format;
     format.SetAlignment(centered ? StringAlignmentCenter : StringAlignmentNear);
@@ -34,18 +36,105 @@ void label(Graphics& canvas, const wchar_t* value, float x, float y, float w, fl
     canvas.DrawString(value, -1, &font, RectF(x, y, w, h), &format, &brush);
 }
 
-void rounded(Graphics& canvas, float x, float y, float w, float h, float r, Color fill, Color edge)
+void roundedPath(GraphicsPath& path, float x, float y, float w, float h, float r)
 {
-    GraphicsPath path;
     path.AddArc(x, y, r, r, 180.f, 90.f);
     path.AddArc(x + w - r, y, r, r, 270.f, 90.f);
     path.AddArc(x + w - r, y + h - r, r, r, 0.f, 90.f);
     path.AddArc(x, y + h - r, r, r, 90.f, 90.f);
     path.CloseFigure();
+}
+
+void rounded(Graphics& canvas, float x, float y, float w, float h, float r, Color fill, Color edge)
+{
+    GraphicsPath path;
+    roundedPath(path, x, y, w, h, r);
     SolidBrush brush(fill);
     Pen pen(edge);
     canvas.FillPath(&brush, &path);
     canvas.DrawPath(&pen, &path);
+}
+
+void finish(Graphics& canvas, RectF box, float radius, Color top, Color bottom, Color edge)
+{
+    GraphicsPath path;
+    roundedPath(path, box.X, box.Y, box.Width, box.Height, radius);
+    LinearGradientBrush fill(box, top, bottom, LinearGradientModeVertical);
+    Pen rim(edge);
+    canvas.FillPath(&fill, &path);
+    canvas.DrawPath(&rim, &path);
+}
+
+PointF radial(float cx, float cy, float radius, double angle)
+{
+    return {cx + radius * static_cast<float>(std::cos(angle)),
+            cy + radius * static_cast<float>(std::sin(angle))};
+}
+
+void knob(Graphics& canvas, float cx, float cy, float value, bool focused, bool bypassed)
+{
+    const Color markings(103, 116, 105), rimDark(22, 30, 31);
+    const Color position = bypassed ? markings : accent;
+    const RectF dial(cx - 46, cy - 46, 92, 92);
+    const auto radians = [](double degrees) { return degrees * pi / 180.0; };
+
+    Pen track(Color(157, 164, 146), 1.15f), travel(position, 2.2f);
+    canvas.DrawArc(&track, dial, 135.f, 270.f);
+    if (value > 0.f)
+        canvas.DrawArc(&travel, dial, 135.f, value * 270.f);
+    for (int tick = 0; tick <= 12; ++tick) {
+        const double angle = radians(135.0 + tick * 22.5);
+        const bool major = tick % 3 == 0;
+        Pen mark(tick / 12.f <= value ? position : markings, major ? 1.55f : 0.8f);
+        canvas.DrawLine(&mark, radial(cx, cy, major ? 44.f : 46.f, angle),
+                        radial(cx, cy, major ? 51.f : 49.f, angle));
+    }
+
+    // A fixed light source catches the edge while the ribs and marker rotate.
+    const SolidBrush shadow(Color(52, 24, 36, 35)), shadowCore(Color(79, 24, 31, 30));
+    canvas.FillEllipse(&shadow, cx - 40, cy - 34, 80.f, 80.f);
+    canvas.FillEllipse(&shadowCore, cx - 37, cy - 34, 74.f, 75.f);
+    const RectF skirt(cx - 36, cy - 36, 72, 72);
+    LinearGradientBrush skirtFill(skirt, Color(88, 107, 103), rimDark, 105.f);
+    canvas.FillEllipse(&skirtFill, skirt);
+    const double angle = radians(135.0 + value * 270.f);
+    Pen cut(Color(18, 25, 26), 0.95f), lip(Color(120, 148, 145, 134), 0.75f);
+    for (int rib = 0; rib < 54; ++rib) {
+        const double groove = angle + 2 * pi * rib / 54;
+        canvas.DrawLine(&cut, radial(cx, cy, 31.f, groove), radial(cx, cy, 35.8f, groove));
+        if (std::cos(groove + 2.2) > 0.02)
+            canvas.DrawLine(&lip, radial(cx, cy, 31.4f, groove + 0.024),
+                            radial(cx, cy, 35.5f, groove + 0.024));
+    }
+
+    Pen rim(rimDark, 1.1f), bevel(Color(114, 132, 125), 1.15f);
+    canvas.DrawEllipse(&rim, skirt);
+    const RectF top(cx - 30.5f, cy - 30.5f, 61, 61);
+    LinearGradientBrush cap(top, Color(99, 119, 116), Color(31, 44, 47), 112.f);
+    const Color stops[] {Color(110, 130, 126), Color(64, 83, 83),
+                         Color(43, 62, 64), Color(61, 75, 74)};
+    const REAL stopsAt[] {0.f, 0.34f, 0.8f, 1.f};
+    cap.SetInterpolationColors(stops, stopsAt, 4);
+    canvas.FillEllipse(&cap, top);
+    canvas.DrawEllipse(&rim, top);
+    canvas.DrawArc(&bevel, RectF(cx - 29.5f, cy - 29.5f, 59, 59), 190.f, 155.f);
+    for (int i = 0; i < 5; ++i) {
+        const float radius = 23.5f + i * 1.1f;
+        Pen machined(Color(23 - i * 3, 216, 231, 220), 0.65f);
+        canvas.DrawEllipse(&machined, cx - radius, cy - radius, radius * 2, radius * 2);
+    }
+    Pen indicatorShadow(Color(190, 16, 24, 25), 5.4f), indicator(bypassed ? paper : mint, 3.1f);
+    indicator.SetStartCap(LineCapRound);
+    indicator.SetEndCap(LineCapRound);
+    indicatorShadow.SetStartCap(LineCapRound);
+    indicatorShadow.SetEndCap(LineCapRound);
+    canvas.DrawLine(&indicatorShadow, radial(cx, cy, 16.f, angle), radial(cx, cy, 28.f, angle));
+    canvas.DrawLine(&indicator, radial(cx, cy, 16.f, angle), radial(cx, cy, 28.f, angle));
+    if (focused) {
+        Pen keyFocus(accent, 1.4f);
+        keyFocus.SetDashStyle(DashStyleDot);
+        canvas.DrawEllipse(&keyFocus, cx - 54, cy - 54, 108.f, 108.f);
+    }
 }
 
 class Editor final : public CPluginView {
@@ -319,16 +408,21 @@ private:
     }
 
     void segmented(Graphics& canvas, unsigned id, const wchar_t* const* labels, int count,
-                   float x, float cell, bool hasFocus)
+                   float x, float cell, bool hasFocus, bool bypassed)
     {
         constexpr float y = 179, h = 31;
-        rounded(canvas, x, y, cell * count, h, 14, panel, hasFocus && focused == id ? accent : stroke);
+        rounded(canvas, x, y, cell * count, h, 9, Color(25, 36, 37),
+                hasFocus && focused == id ? mint : railEdge);
         const int selected = static_cast<int>(std::lround(displayed[id] * (count - 1)));
         for (int i = 0; i < count; ++i) {
-            if (i == selected)
-                rounded(canvas, x + i * cell + 3, y + 3, cell - 6, h - 6, 10, Color(53, 69, 49),
-                        Color(53, 69, 49));
-            label(canvas, labels[i], x + i * cell, y, cell, h, 13, i == selected ? accent : muted,
+            if (i == selected) {
+                const RectF button(x + i * cell + 3, y + 3, cell - 6, h - 6);
+                finish(canvas, button, 6, bypassed ? Color(95, 104, 101) : Color(128, 214, 194),
+                       bypassed ? Color(70, 83, 80) : Color(95, 183, 166),
+                       bypassed ? railEdge : Color(168, 234, 214));
+            }
+            label(canvas, labels[i], x + i * cell, y, cell, h, 13,
+                  i == selected ? (bypassed ? paper : Color(16, 42, 38)) : muted,
                   i == selected, true);
         }
     }
@@ -343,35 +437,29 @@ private:
             displayed[id] = controller->getParamNormalized(id);
         Bitmap buffer(area.right, area.bottom, PixelFormat32bppPARGB);
         Graphics canvas(&buffer);
-        canvas.Clear(background);
+        canvas.Clear(chassis);
         canvas.SetSmoothingMode(SmoothingModeAntiAlias);
         canvas.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         canvas.ScaleTransform(area.right / static_cast<float>(width), area.bottom / static_cast<float>(height));
+
+        finish(canvas, RectF(7, 7, 586, 218), 12, rail, Color(29, 41, 42), Color(17, 25, 26));
+        finish(canvas, RectF(11, 11, 578, 153), 8, Color(247, 241, 222),
+               Color(218, 220, 199), Color(170, 180, 159));
+        Pen lightEdge(Color(126, 255, 252, 232), 1.f), divider(Color(166, 173, 152), 1.f);
+        canvas.DrawLine(&lightEdge, 17.f, 13.f, 583.f, 13.f);
+        for (int i = 1; i < 4; ++i) {
+            const float x = 24.f + 138.f * i;
+            canvas.DrawLine(&divider, x, 30.f, x, 145.f);
+            canvas.DrawLine(&lightEdge, x + 1.f, 30.f, x + 1.f, 145.f);
+        }
 
         const bool off = displayed[bypass] >= 0.5;
         const bool hasFocus = GetFocus() == window;
         for (int i = 0; i < 4; ++i) {
             const unsigned id = order[i];
             const float x = 28.f + 138.f * i;
-            rounded(canvas, x, 20, 130, 142, 20, panel,
-                    hasFocus && focused == static_cast<int>(id) ? accent : stroke);
-            const RectF ring(x + 32, 34, 66, 66);
-            Pen track(stroke, 5.f), active(off ? muted : accent, 5.f);
-            track.SetStartCap(LineCapRound);
-            track.SetEndCap(LineCapRound);
-            active.SetStartCap(LineCapRound);
-            active.SetEndCap(LineCapRound);
-            canvas.DrawArc(&track, ring, 135.f, 270.f);
             const auto n = static_cast<float>(displayed[id]);
-            if (n > 0.f)
-                canvas.DrawArc(&active, ring, 135.f, n * 270.f);
-            const double theta = (135.f + n * 270.f) * pi / 180.0;
-            Pen pointer(ink, 2.f);
-            const float cx = x + 65.f, cy = 67.f;
-            const float cosTheta = static_cast<float>(std::cos(theta));
-            const float sinTheta = static_cast<float>(std::sin(theta));
-            canvas.DrawLine(&pointer, cx + 16 * cosTheta, cy + 16 * sinTheta,
-                            cx + 24 * cosTheta, cy + 24 * sinTheta);
+            knob(canvas, x + 65.f, 71.f, n, hasFocus && focused == static_cast<int>(id), off);
             wchar_t value[32] {};
             const double p = plain(id, n);
             if (id == frequency)
@@ -380,19 +468,23 @@ private:
                 swprintf_s(value, L"%.1f dBFS", p);
             else
                 swprintf_s(value, L"%+.1f dB", p);
-            label(canvas, value, x, 107, 130, 23, 16, ink, true, true);
-            label(canvas, names[i], x, 132, 130, 22, 13, muted, false, true);
+            finish(canvas, RectF(x + 17, 109, 96, 24), 5, Color(24, 42, 43),
+                   Color(44, 65, 62), Color(111, 125, 111));
+            label(canvas, value, x + 17, 109, 96, 24, 14, off ? paper : mint, true, true, L"Consolas");
+            label(canvas, names[i], x, 136, 130, 22, 13, ink, true, true);
         }
         const wchar_t* const shapes[] { L"Soft", L"Hard" };
         const wchar_t* const modes[] { L"Off", L"2×", L"4×" };
-        label(canvas, L"Clip", 27, 179, 59, 31, 12, muted);
-        segmented(canvas, shape, shapes, 2, 86, 61, hasFocus);
-        label(canvas, L"Oversampling", 218, 179, 84, 31, 12, muted);
-        segmented(canvas, oversampling, modes, 3, 303, 56, hasFocus);
-        rounded(canvas, 490, 179, 82, 31, 14, off ? Color(53, 49, 39) : panel,
-                hasFocus && focused == bypass ? accent : stroke);
-        label(canvas, off ? L"Bypassed" : L"Bypass", 490, 179, 82, 31, 13,
-              off ? Color(250, 202, 123) : ink, true, true);
+        label(canvas, L"Clip", 27, 179, 59, 31, 13, paper);
+        segmented(canvas, shape, shapes, 2, 86, 61, hasFocus, off);
+        label(canvas, L"Oversampling", 218, 179, 84, 31, 12, paper);
+        segmented(canvas, oversampling, modes, 3, 303, 56, hasFocus, off);
+        finish(canvas, RectF(490, 179, 82, 31), 9, off ? Color(86, 65, 43) : Color(54, 73, 72),
+               off ? Color(59, 47, 31) : rail, hasFocus && focused == bypass ? mint : railEdge);
+        const SolidBrush status(off ? amber : mint);
+        canvas.FillEllipse(&status, 500.f, 191.f, 6.f, 6.f);
+        label(canvas, off ? L"Bypassed" : L"Bypass", 509, 179, 60, 31, 12,
+              off ? amber : paper, true, true);
         Graphics target(dc);
         target.DrawImage(&buffer, 0, 0, area.right, area.bottom);
     }

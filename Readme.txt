@@ -1,4 +1,4 @@
-Click Tamer 0.2.0
+Click Tamer 0.2.1
 Windows x64 VST3 audio effect
 
 INSTALL
