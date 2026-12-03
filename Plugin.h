@@ -2,6 +2,7 @@
 
 #include "public.sdk/source/vst/vstaudioeffect.h"
 #include "public.sdk/source/vst/vsteditcontroller.h"
+#include <atomic>
 
 namespace click {
 
@@ -13,6 +14,11 @@ public:
     Steinberg::tresult PLUGIN_API setParamNormalized(Steinberg::Vst::ParamID id,
                                                    Steinberg::Vst::ParamValue value) override;
     Steinberg::IPlugView* PLUGIN_API createView(Steinberg::FIDString type) override;
+    Steinberg::tresult PLUGIN_API notify(Steinberg::Vst::IMessage* message) override;
+    double curveSampleRate() const { return sampleRate.load(std::memory_order_relaxed); }
+
+private:
+    std::atomic<double> sampleRate {48000.0};
 };
 
 } // namespace click

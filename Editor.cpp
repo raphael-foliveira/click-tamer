@@ -15,14 +15,35 @@ using namespace Gdiplus;
 namespace click {
 namespace {
 
-constexpr int width = 600, height = 232;
+constexpr int width = 600, height = 535;
 constexpr wchar_t windowClass[] = L"ClickTamerEditor_2C771D4E";
 const ViewRect initialRect(0, 0, width, height);
 const Color chassis(32, 42, 42), rail(35, 47, 48), railEdge(74, 88, 87);
 const Color paper(237, 231, 214), ink(37, 52, 51), muted(168, 187, 181);
 const Color accent(1, 103, 90), mint(158, 237, 215), amber(248, 199, 131);
-constexpr std::array<unsigned, 7> order { emphasis, threshold, frequency, output, shape, oversampling, bypass };
-constexpr std::array<const wchar_t*, 4> names { L"Emphasis", L"Threshold", L"Shelf frequency", L"Output" };
+constexpr std::array<unsigned, 17> order {
+    threshold, output, shape, oversampling, bypass,
+    aType, aFreq, aGain, aQ, bType, bFreq, bGain, bQ, hpOn, hpFreq, lpOn, lpFreq
+};
+constexpr std::array<const wchar_t*, 2> names { L"Threshold", L"Output" };
+constexpr std::array<float, 2> knobCenters {162.f, 438.f};
+constexpr std::array<const wchar_t*, 4> typeNames {L"Off", L"Low shelf", L"Bell", L"High shelf"};
+constexpr float plotLeft = 55, plotTop = 264, plotWidth = 509, plotHeight = 151;
+constexpr float bandRow = 438, cutRow = 485, controlHeight = 30;
+
+bool stepped(unsigned id)
+{
+    return id == shape || id == oversampling || id == bypass ||
+           id == aType || id == bType || id == hpOn || id == lpOn;
+}
+
+struct ControlBox { Parameter id; float x, y, width; };
+constexpr std::array<ControlBox, 12> eqBoxes {{
+    {aType, 49, bandRow, 83}, {aFreq, 137, bandRow, 56}, {aGain, 198, bandRow, 47}, {aQ, 250, bandRow, 46},
+    {bType, 328, bandRow, 83}, {bFreq, 416, bandRow, 56}, {bGain, 477, bandRow, 47}, {bQ, 529, bandRow, 46},
+    {hpOn, 145, cutRow, 67}, {hpFreq, 217, cutRow, 65},
+    {lpOn, 302, cutRow, 67}, {lpFreq, 374, cutRow, 65}
+}};
 
 void label(Graphics& canvas, const wchar_t* value, float x, float y, float w, float h,
            float size, Color color, bool bold = false, bool centered = false,
@@ -221,6 +242,8 @@ private:
             case WM_ERASEBKGND:
                 return 1;
             case WM_TIMER:
+                if (displayRate != controller->curveSampleRate())
+                    invalidate();
                 for (unsigned id = 0; id < parameterCount; ++id) {
                     if (displayed[id] != controller->getParamNormalized(id)) {
                         invalidate();
@@ -230,20 +253,45 @@ private:
                 return 0;
             case WM_LBUTTONDOWN:
             case WM_LBUTTONDBLCLK: {
-                const int id = hit(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+                const int mouseX = GET_X_LPARAM(l), mouseY = GET_Y_LPARAM(l);
+                const int graphBand = hitBand(logicalX(mouseX), mouseY / verticalScale());
+                if (graphBand >= 0) {
+                    SetFocus(hwnd);
+                    const auto band = bands[graphBand];
+                    focused = band.gain;
+                    if (message == WM_LBUTTONDBLCLK) {
+                        edit(band.gain, normalized(band.gain, 0.0));
+                    } else {
+                        draggedBand = graphBand;
+                        grabX = logicalX(mouseX);
+                        grabY = mouseY / verticalScale();
+                        grabFrequency = controller->getParamNormalized(band.frequency);
+                        grabGain = controller->getParamNormalized(band.gain);
+                        controller->beginEdit(band.frequency);
+                        controller->beginEdit(band.gain);
+                        SetCapture(hwnd);
+                    }
+                    invalidate();
+                    return 0;
+                }
+                const int id = hit(mouseX, mouseY);
                 if (id < 0)
                     return 0;
                 SetFocus(hwnd);
                 focused = id;
-                if (id == bypass) {
+                if (id == bypass || id == hpOn || id == lpOn) {
                     if (message == WM_LBUTTONDOWN)
                         edit(id, 1.0 - controller->getParamNormalized(id));
+                } else if (id == aType || id == bType) {
+                    if (message == WM_LBUTTONDOWN)
+                        chooseBandType(hwnd, id);
                 } else if (id == shape || id == oversampling) {
                     if (message == WM_LBUTTONDOWN) {
-                        const double x = logicalX(GET_X_LPARAM(l));
-                        const int step = id == shape ? (x < 147 ? 0 : 1)
-                            : std::clamp(static_cast<int>((x - 303) / 56), 0, 2);
-                        edit(id, step / (id == shape ? 1.0 : 2.0));
+                        const double x = logicalX(mouseX);
+                        if (id == oversampling)
+                            edit(id, std::clamp(static_cast<int>((x - 303) / 56), 0, 2) / 2.0);
+                        else
+                            edit(id, x >= 147 ? 1.0 : 0.0);
                     }
                 } else if (message == WM_LBUTTONDBLCLK) {
                     edit(id, defaults[id]);
@@ -258,7 +306,14 @@ private:
                 return 0;
             }
             case WM_MOUSEMOVE:
-                if (dragging >= 0) {
+                if (draggedBand >= 0) {
+                    const auto band = bands[draggedBand];
+                    const double x = logicalX(GET_X_LPARAM(l)), y = GET_Y_LPARAM(l) / verticalScale();
+                    const double fine = (w & MK_SHIFT) ? 0.2 : 1.0;
+                    const bool bell = bandType(controller->getParamNormalized(band.type)) == BandType::bell;
+                    setValue(band.frequency, grabFrequency + (x - grabX) * fine / plotWidth);
+                    setValue(band.gain, grabGain + (grabY - y) * fine / plotHeight * (bell ? 2.0 : 4.0));
+                } else if (dragging >= 0) {
                     const int y = GET_Y_LPARAM(l);
                     const double range = (w & MK_SHIFT ? 900.0 : 160.0) * verticalScale();
                     dragValue = std::clamp(dragValue + (lastY - y) / range, 0.0, 1.0);
@@ -278,7 +333,7 @@ private:
                 POINT point { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
                 ScreenToClient(hwnd, &point);
                 const int id = hit(point.x, point.y);
-                if (id >= 0 && id <= output) {
+                if (id >= 0 && !stepped(id)) {
                     const double increment = GET_KEYSTATE_WPARAM(w) & MK_SHIFT ? 0.003 : 0.02;
                     edit(id, controller->getParamNormalized(id) + increment * GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA);
                     return 0;
@@ -293,22 +348,21 @@ private:
                 return 0;
             case WM_KEYDOWN:
                 if (w == VK_TAB) {
-                    const auto it = std::find(order.begin(), order.end(), focused);
-                    const int index = static_cast<int>(it - order.begin());
-                    const int count = static_cast<int>(order.size());
-                    const int next = (index + (GetKeyState(VK_SHIFT) < 0 ? count - 1 : 1)) % count;
-                    focused = static_cast<int>(order[next]);
+                    focusNext(GetKeyState(VK_SHIFT) < 0);
                     invalidate();
                     return 0;
                 }
-                if (focused == bypass && (w == VK_SPACE || w == VK_RETURN)) {
-                    edit(bypass, 1.0 - controller->getParamNormalized(bypass));
+                if (focused >= 0 && stepped(focused) && (w == VK_SPACE || w == VK_RETURN)) {
+                    const int steps = choiceSteps(focused);
+                    const int next = (static_cast<int>(std::lround(controller->getParamNormalized(focused) * steps)) + 1)
+                        % (steps + 1);
+                    edit(focused, next / static_cast<double>(steps));
                     return 0;
                 }
-                if (focused >= 0 && focused != bypass) {
+                if (focused >= 0 && enabled(focused)) {
                     if (w == VK_UP || w == VK_DOWN || w == VK_LEFT || w == VK_RIGHT) {
                         const double direction = w == VK_UP || w == VK_RIGHT ? 1.0 : -1.0;
-                        const double step = focused == shape ? 1.0 : focused == oversampling ? 0.5 : 0.01;
+                        const double step = stepped(focused) ? 1.0 / choiceSteps(focused) : 0.01;
                         edit(focused, controller->getParamNormalized(focused) + direction * step);
                         return 0;
                     }
@@ -337,6 +391,10 @@ private:
     {
         const double px = logicalX(x);
         const double py = y / verticalScale();
+        for (const auto& box : eqBoxes) {
+            if (px >= box.x && px <= box.x + box.width && py >= box.y && py <= box.y + controlHeight)
+                return enabled(box.id) ? static_cast<int>(box.id) : -1;
+        }
         if (py >= 179 && py <= 211) {
             if (px >= 86 && px <= 208)
                 return shape;
@@ -346,13 +404,84 @@ private:
                 return bypass;
         }
         if (py >= 20 && py <= 162) {
-            for (int i = 0; i < 4; ++i) {
-                if (px >= 28 + i * 138 && px <= 158 + i * 138)
+            for (unsigned i = 0; i < knobCenters.size(); ++i)
+                if (std::abs(px - knobCenters[i]) <= 65)
                     return order[i];
-            }
         }
         return -1;
     }
+
+    bool enabled(unsigned id) const
+    {
+        if (id >= aType && id <= bQ) {
+            const auto ids = bands[id >= bType ? 1 : 0];
+            const auto type = bandType(controller->getParamNormalized(ids.type));
+            if (id == ids.type) return true;
+            if (id == ids.q) return type == BandType::bell;
+            return type != BandType::off;
+        }
+        return true;
+    }
+
+    static int choiceSteps(unsigned id) { return id == oversampling ? 2 : id == aType || id == bType ? 3 : 1; }
+
+    void focusNext(bool reverse)
+    {
+        std::array<unsigned, order.size()> nav {};
+        unsigned count = 0;
+        for (const auto id : order)
+            if (enabled(id))
+                nav[count++] = id;
+        const auto end = nav.begin() + count;
+        const auto it = std::find(nav.begin(), end, focused);
+        if (it == end)
+            focused = nav[reverse ? count - 1 : 0];
+        else
+            focused = nav[(static_cast<unsigned>(it - nav.begin()) + (reverse ? count - 1 : 1)) % count];
+    }
+
+    void chooseBandType(HWND hwnd, unsigned id)
+    {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        const auto selected = static_cast<unsigned>(bandType(controller->getParamNormalized(id)));
+        for (unsigned i = 0; i < typeNames.size(); ++i)
+            AppendMenuW(menu, MF_STRING | (i == selected ? MF_CHECKED : MF_UNCHECKED), i + 1, typeNames[i]);
+        POINT cursor {};
+        GetCursorPos(&cursor);
+        const unsigned result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, cursor.x, cursor.y, 0, hwnd, nullptr);
+        DestroyMenu(menu);
+        if (result > 0 && result <= typeNames.size())
+            edit(id, (result - 1) / 3.0);
+    }
+
+    PointF bandPoint(unsigned index) const
+    {
+        const auto ids = bands[index];
+        const double frequency = controller->getParamNormalized(ids.frequency);
+        const double gain = plain(ids.gain, controller->getParamNormalized(ids.gain));
+        const bool bell = bandType(controller->getParamNormalized(ids.type)) == BandType::bell;
+        return {plotLeft + plotWidth * static_cast<float>(frequency),
+                plotY(bell ? gain : gain * 0.5)};
+    }
+
+    int hitBand(double x, double y) const
+    {
+        int nearest = -1;
+        double distance = 13.0;
+        for (unsigned i = 0; i < bands.size(); ++i) {
+            if (!enabled(bands[i].gain)) continue;
+            const auto p = bandPoint(i);
+            const double candidate = std::hypot(x - p.X, y - p.Y);
+            if (candidate < distance) {
+                nearest = static_cast<int>(i);
+                distance = candidate;
+            }
+        }
+        return nearest;
+    }
+
+    static float plotY(double db) { return plotTop + plotHeight * static_cast<float>((36.0 - db) / 72.0); }
 
     double logicalX(int x) const
     {
@@ -378,6 +507,12 @@ private:
 
     void endDrag()
     {
+        if (draggedBand >= 0) {
+            const auto band = bands[draggedBand];
+            controller->endEdit(band.frequency);
+            controller->endEdit(band.gain);
+            draggedBand = -1;
+        }
         if (dragging >= 0) {
             controller->endEdit(dragging);
             dragging = -1;
@@ -427,6 +562,125 @@ private:
         }
     }
 
+    void drawResponse(Graphics& canvas, bool hasFocus, bool off)
+    {
+        constexpr float areaX = 16, areaWidth = 568;
+        const Color graphEdge(76, 104, 99), shadow(152, 126, 91);
+        const Color cutsInk(173, 201, 241);
+        const bool highPass = displayed[hpOn] >= 0.5, lowPass = displayed[lpOn] >= 0.5;
+        const bool showCuts = highPass || lowPass;
+        finish(canvas, RectF(areaX, 216, areaWidth, 259), 9, Color(41, 56, 56), Color(29, 43, 45), railEdge);
+        label(canvas, L"Emphasis", 27, 222, 86, 31, 15, paper, true);
+
+        const RectF plot(plotLeft, plotTop, plotWidth, plotHeight);
+        SolidBrush gridBack(Color(21, 33, 35));
+        canvas.FillRectangle(&gridBack, plot);
+        Pen grid(Color(48, 67, 69), 1.0f), zero(Color(86, 112, 108), 1.25f);
+        for (int db = -36; db <= 36; db += 12) {
+            const float y = plotY(db);
+            canvas.DrawLine(db == 0 ? &zero : &grid, plotLeft, y, plotLeft + plotWidth, y);
+            wchar_t tick[16] {};
+            if (db == 0) swprintf_s(tick, L"0 dB");
+            else swprintf_s(tick, L"%+d", db);
+            label(canvas, tick, 21, y - 8, 32, 16, 10, muted, false, true);
+        }
+        struct FrequencyTick { double hz; const wchar_t* label; };
+        constexpr FrequencyTick ticks[] {{20,L"20"}, {50,L"50"}, {100,L"100"}, {200,L"200"},
+            {500,L"500"}, {1000,L"1k"}, {2000,L"2k"}, {5000,L"5k"}, {10000,L"10k"}, {20000,L"20k"}};
+        for (const auto& tick : ticks) {
+            const float x = plotLeft + plotWidth * static_cast<float>(toLog(tick.hz, 20, 20000));
+            canvas.DrawLine(&grid, x, plotTop, x, plotTop + plotHeight);
+            label(canvas, tick.label, x - 21, plotTop + plotHeight + 1, 42, 18, 10, muted, false, true);
+        }
+        const auto filters = emphasisFilters(displayRate, modeFor(displayed[oversampling]), displayed);
+        const auto cuts = cutFilters(displayRate, displayed);
+        std::array<PointF, 321> before, after, cutsLine;
+        const double maxFraction = std::clamp(toLog(displayRate * 0.5, 20, 20000), 0.0, 1.0);
+        for (unsigned i = 0; i < before.size(); ++i) {
+            const double f = maxFraction * i / static_cast<double>(before.size() - 1);
+            const double hz = fromLog(f, 20, 20000);
+            const float x = plotLeft + plotWidth * static_cast<float>(f);
+            const double db = responseDb(filters.sections[0], filters.rate, hz)
+                            + responseDb(filters.sections[1], filters.rate, hz);
+            before[i] = {x, plotY(std::clamp(db, -36.0, 36.0))};
+            after[i] = {x, plotY(std::clamp(-db, -36.0, 36.0))};
+            if (showCuts) {
+                const double cutDb = (highPass ? responseDb(cuts[0], displayRate, hz) : 0.0)
+                                   + (lowPass ? responseDb(cuts[1], displayRate, hz) : 0.0);
+                cutsLine[i] = {x, plotY(std::clamp(cutDb, -36.0, 36.0))};
+            }
+        }
+        Pen edge(graphEdge);
+        canvas.DrawRectangle(&edge, plot);
+        const auto saved = canvas.Save();
+        canvas.SetClip(plot);
+        if (maxFraction < 1.0) {
+            SolidBrush outside(Color(110, 19, 30, 32));
+            const float graphEnd = plotLeft + plotWidth * static_cast<float>(maxFraction);
+            canvas.FillRectangle(&outside, graphEnd, plotTop, plotLeft + plotWidth - graphEnd, plotHeight);
+        }
+        Pen ghost(Color(51, 221, 165, 104), 6.f), invert(off ? shadow : Color(208, 159, 99), 1.5f);
+        invert.SetDashStyle(DashStyleDash);
+        Pen emphasisPen(off ? muted : mint, 2.15f);
+        Pen cutPen(off ? muted : cutsInk, 1.65f);
+        cutPen.SetDashStyle(DashStyleDot);
+        if (showCuts)
+            canvas.DrawLines(&cutPen, cutsLine.data(), static_cast<INT>(cutsLine.size()));
+        canvas.DrawLines(&ghost, after.data(), static_cast<INT>(after.size()));
+        canvas.DrawLines(&invert, after.data(), static_cast<INT>(after.size()));
+        canvas.DrawLines(&emphasisPen, before.data(), static_cast<INT>(before.size()));
+        canvas.Restore(saved);
+        for (unsigned i = 0; i < bands.size(); ++i) {
+            if (!enabled(bands[i].gain)) continue;
+            const auto p = bandPoint(i);
+            const Color node = off ? muted : (i == 0 ? mint : Color(241, 204, 143));
+            const bool selected = draggedBand == static_cast<int>(i) ||
+                (hasFocus && (focused == bands[i].gain || focused == bands[i].frequency));
+            if (selected) {
+                Pen focus(node, 1.f);
+                canvas.DrawEllipse(&focus, p.X - 11, p.Y - 11, 22.f, 22.f);
+            }
+            SolidBrush fill(node);
+            canvas.FillEllipse(&fill, p.X - 8, p.Y - 8, 16.f, 16.f);
+            label(canvas, i == 0 ? L"A" : L"B", p.X - 8, p.Y - 9, 16, 18, 10, ink, true, true);
+        }
+
+        label(canvas, L"A", 27, bandRow, 19, controlHeight, 13, mint, true);
+        label(canvas, L"B", 306, bandRow, 19, controlHeight, 13, amber, true);
+        finish(canvas, RectF(16, 479, 568, 43), 9, Color(46, 60, 59), Color(36, 49, 49), railEdge);
+        label(canvas, L"Filters", 27, cutRow, 109, controlHeight, 13, paper, true);
+        for (const auto& box : eqBoxes)
+            drawEqControl(canvas, box, hasFocus);
+    }
+
+    void drawEqControl(Graphics& canvas, const ControlBox& box, bool hasFocus)
+    {
+        const unsigned id = box.id;
+        const bool usable = enabled(id);
+        const bool lit = (id == hpOn || id == lpOn) && displayed[id] >= 0.5;
+        const bool focusedBox = hasFocus && focused == static_cast<int>(id);
+        rounded(canvas, box.x, box.y, box.width, controlHeight, 7,
+                lit ? Color(90, 170, 151) : Color(23, 36, 38), focusedBox ? mint : railEdge);
+        wchar_t value[32] {};
+        const double amount = plain(id, displayed[id]);
+        if (id == aType || id == bType) {
+            swprintf_s(value, L"%s ▾", typeNames[static_cast<unsigned>(bandType(displayed[id]))]);
+        } else if (id == aQ || id == bQ) {
+            if (usable) swprintf_s(value, L"Q %.2f", amount);
+            else swprintf_s(value, L"Q —");
+        } else if (id == aGain || id == bGain) {
+            swprintf_s(value, L"%+.1f", amount);
+        } else if (id == hpOn || id == lpOn) {
+            swprintf_s(value, L"%s %s", id == hpOn ? L"HP" : L"LP", lit ? L"On" : L"Off");
+        } else if (amount >= 1000.0) {
+            swprintf_s(value, L"%.2fk", amount / 1000.0);
+        } else {
+            swprintf_s(value, L"%.0f Hz", amount);
+        }
+        label(canvas, value, box.x, box.y, box.width, controlHeight, 12,
+              lit ? ink : usable ? paper : Color(133, 155, 150), lit || focusedBox, true);
+    }
+
     void draw(HDC dc)
     {
         RECT area {};
@@ -435,6 +689,7 @@ private:
             return;
         for (unsigned id = 0; id < parameterCount; ++id)
             displayed[id] = controller->getParamNormalized(id);
+        displayRate = controller->curveSampleRate();
         Bitmap buffer(area.right, area.bottom, PixelFormat32bppPARGB);
         Graphics canvas(&buffer);
         canvas.Clear(chassis);
@@ -442,35 +697,31 @@ private:
         canvas.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         canvas.ScaleTransform(area.right / static_cast<float>(width), area.bottom / static_cast<float>(height));
 
-        finish(canvas, RectF(7, 7, 586, 218), 12, rail, Color(29, 41, 42), Color(17, 25, 26));
+        finish(canvas, RectF(7, 7, 586, height - 14), 12, rail, Color(29, 41, 42), Color(17, 25, 26));
         finish(canvas, RectF(11, 11, 578, 153), 8, Color(247, 241, 222),
                Color(218, 220, 199), Color(170, 180, 159));
         Pen lightEdge(Color(126, 255, 252, 232), 1.f), divider(Color(166, 173, 152), 1.f);
         canvas.DrawLine(&lightEdge, 17.f, 13.f, 583.f, 13.f);
-        for (int i = 1; i < 4; ++i) {
-            const float x = 24.f + 138.f * i;
-            canvas.DrawLine(&divider, x, 30.f, x, 145.f);
-            canvas.DrawLine(&lightEdge, x + 1.f, 30.f, x + 1.f, 145.f);
-        }
+        canvas.DrawLine(&divider, 300.f, 30.f, 300.f, 145.f);
+        canvas.DrawLine(&lightEdge, 301.f, 30.f, 301.f, 145.f);
 
         const bool off = displayed[bypass] >= 0.5;
         const bool hasFocus = GetFocus() == window;
-        for (int i = 0; i < 4; ++i) {
+        for (unsigned i = 0; i < knobCenters.size(); ++i) {
             const unsigned id = order[i];
-            const float x = 28.f + 138.f * i;
+            const float x = knobCenters[i] - 65.f;
             const auto n = static_cast<float>(displayed[id]);
-            knob(canvas, x + 65.f, 71.f, n, hasFocus && focused == static_cast<int>(id), off);
+            const bool inactive = off || !enabled(id);
+            knob(canvas, x + 65.f, 71.f, n, hasFocus && focused == static_cast<int>(id), inactive);
             wchar_t value[32] {};
             const double p = plain(id, n);
-            if (id == frequency)
-                swprintf_s(value, L"%.2f kHz", p / 1000.0);
-            else if (id == threshold)
+            if (id == threshold)
                 swprintf_s(value, L"%.1f dBFS", p);
             else
                 swprintf_s(value, L"%+.1f dB", p);
             finish(canvas, RectF(x + 17, 109, 96, 24), 5, Color(24, 42, 43),
                    Color(44, 65, 62), Color(111, 125, 111));
-            label(canvas, value, x + 17, 109, 96, 24, 14, off ? paper : mint, true, true, L"Consolas");
+            label(canvas, value, x + 17, 109, 96, 24, 14, inactive ? paper : mint, true, true, L"Consolas");
             label(canvas, names[i], x, 136, 130, 22, 13, ink, true, true);
         }
         const wchar_t* const shapes[] { L"Soft", L"Hard" };
@@ -485,6 +736,7 @@ private:
         canvas.FillEllipse(&status, 500.f, 191.f, 6.f, 6.f);
         label(canvas, off ? L"Bypassed" : L"Bypass", 509, 179, 60, 31, 12,
               off ? amber : paper, true, true);
+        drawResponse(canvas, hasFocus, off);
         Graphics target(dc);
         target.DrawImage(&buffer, 0, 0, area.right, area.bottom);
     }
@@ -494,8 +746,11 @@ private:
     HWND window = nullptr;
     ULONG_PTR graphicsToken = 0;
     std::array<double, parameterCount> displayed {};
-    int focused = emphasis, dragging = -1, lastY = 0;
+    int focused = threshold, dragging = -1, lastY = 0;
     double dragValue = 0.0;
+    int draggedBand = -1;
+    double grabX = 0.0, grabY = 0.0, grabFrequency = 0.0, grabGain = 0.0;
+    double displayRate = 48000.0;
 };
 
 } // namespace

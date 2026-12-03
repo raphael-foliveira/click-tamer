@@ -17,8 +17,8 @@ static double fundamental(double hz, double amplitude, double boost)
     constexpr double rate = 48000;
     constexpr int count = 4800;
     auto settings = defaults;
-    settings[emphasis] = normalized(emphasis, boost);
-    settings[frequency] = normalized(frequency, 3500);
+    settings[bGain] = normalized(bGain, boost);
+    settings[bFreq] = normalized(bFreq, 3500);
     settings[threshold] = normalized(threshold, -8);
     Engine engine;
     engine.prepare(rate);
@@ -35,15 +35,77 @@ static double fundamental(double hz, double amplitude, double boost)
     return 2 * std::hypot(sine, cosine) / count;
 }
 
+static double filteredTone(Values values, double hz, double amplitude = 0.01)
+{
+    constexpr double rate = 48000;
+    Engine engine;
+    engine.prepare(rate);
+    engine.reset(values);
+    double sine = 0.0, cosine = 0.0;
+    for (int i = 0; i < 24000; ++i) {
+        const double angle = 2.0 * pi * hz * i / rate;
+        const double out = engine.process(0, amplitude * std::sin(angle));
+        require(std::isfinite(out), "The filter output is finite");
+        if (i >= 12000) {
+            sine += out * std::sin(angle);
+            cosine += out * std::cos(angle);
+        }
+    }
+    return 2.0 * std::hypot(sine, cosine) / (12000 * amplitude);
+}
+
+static void checkFilterOrder()
+{
+    constexpr double rate = 48000.0;
+    auto values = defaults;
+    values[shape] = 1.0;
+    values[threshold] = normalized(threshold, -12);
+    values[hpOn] = values[lpOn] = 1.0;
+    values[hpFreq] = normalized(hpFreq, 150);
+    values[lpFreq] = normalized(lpFreq, 4000);
+    values[bGain] = normalized(bGain, 9);
+    const auto cuts = cutFilters(rate, values);
+    for (const double mode : {0.0, 0.5, 1.0}) {
+        values[oversampling] = mode;
+        auto clipOnly = values;
+        clipOnly[hpOn] = clipOnly[lpOn] = 0.0;
+        auto bypassed = values;
+        bypassed[bypass] = 1.0;
+        Engine actual, clip, dry;
+        for (auto* engine : {&actual, &clip, &dry}) engine->prepare(rate);
+        actual.reset(values);
+        clip.reset(clipOnly);
+        dry.reset(bypassed);
+        FilterState inputCut, outputCut;
+        std::array<double, 8192> input {};
+        const auto latency = latencyFor(modeFor(mode));
+        for (unsigned i = 0; i < input.size(); ++i) {
+            input[i] = 0.6 * std::sin(2 * pi * 80 * i / rate) + 0.34 * std::sin(2 * pi * 7000 * i / rate);
+            const double emphInput = inputCut.process(input[i], cuts[0]);
+            const double expected = outputCut.process(clip.process(0, emphInput), cuts[1]);
+            require(std::abs(actual.process(0, input[i]) - expected) < 1e-10,
+                    "HP feeds the clipper and LP filters its output in each oversampling mode");
+            require(dry.process(0, input[i]) == (i < latency ? 0.0 : input[i - latency]),
+                    "Bypass remains an unfiltered, latency-aligned copy");
+        }
+    }
+}
+
 int main()
 {
     require(softClip(0.75, 1.0) == 0.75, "The linear region ends at the start of the knee");
     require(softClip(1.25, 1.0) == 1.0 && softClip(-10.0, 1.0) == -1.0, "Both clip polarities saturate");
     require(std::abs(softClip(1.0, 1.0) - 0.9375) < 1e-14, "The midpoint lies on the soft knee");
     require(hardClip(0.99, 1.0) == 0.99 && hardClip(-2.0, 1.0) == -1.0, "Hard clip has a sharp ceiling");
+    require(bandType(defaults[aType]) == BandType::lowShelf && bandType(defaults[bType]) == BandType::highShelf,
+            "The two shelves face opposite ends of the spectrum by default");
+    const auto flat = emphasisFilters(48000, Oversampling::x4, defaults);
+    for (auto filter : flat.sections)
+        for (const double hz : {20.0, 250.0, 3500.0, 20000.0})
+            require(std::abs(responseDb(filter, flat.rate, hz)) < 1e-10, "Each default emphasis band is flat");
 
     auto settings = defaults;
-    settings[emphasis] = 1.0;
+    settings[bGain] = 1.0;
     for (double rate : {44100.0, 48000.0, 96000.0, 192000.0}) {
         for (double factor : {0.0, 0.5, 1.0}) {
             settings[oversampling] = factor;
@@ -77,18 +139,79 @@ int main()
     engine.prepare(48000);
     auto hardSettings = defaults;
     hardSettings[oversampling] = 0.0;
-    hardSettings[emphasis] = 0.0;
     hardSettings[shape] = 1.0;
     engine.reset(hardSettings);
     const double ceiling = gain(plain(threshold, hardSettings[threshold]));
     require(std::abs(engine.process(0, 0.9) - ceiling) < 1e-14, "Hard clip in Off mode clamps the very first sample");
     require(std::abs(engine.process(0, -0.9) + ceiling) < 1e-14, "Hard clip clamps the opposite polarity");
+
+    auto advanced = defaults;
+    advanced[eqMode] = 1.0;
+    advanced[aType] = 2.0 / 3.0;
+    advanced[aGain] = normalized(aGain, 15.0);
+    advanced[aFreq] = normalized(aFreq, 7000);
+    advanced[bType] = 1.0 / 3.0;
+    advanced[bGain] = normalized(bGain, -12.0);
+    advanced[bFreq] = normalized(bFreq, 200);
+    for (const auto mode : {Oversampling::off, Oversampling::x2, Oversampling::x4}) {
+        const auto filters = emphasisFilters(48000, mode, advanced);
+        require(std::abs(responseDb(filters.sections[0], filters.rate, 7000) - 15.0) < 1e-10,
+                "Bell reaches its gain at its center frequency");
+        for (const double hz : {20.0, 200.0, 1000.0, 7000.0, 20000.0})
+            for (const auto& section : filters.sections)
+                require(std::abs(responseDb(section, filters.rate, hz) +
+                                 responseDb(section.inverse(), filters.rate, hz)) < 1e-8,
+                        "The de-emphasis is the inverse of every active section");
+        advanced[oversampling] = static_cast<unsigned>(mode) * 0.5;
+        engine.reset(advanced);
+        const auto latency = latencyFor(mode);
+        for (unsigned i = 0; i < 128; ++i)
+            require(engine.process(0, i == 0 ? 0.001 : 0.0) == (i == latency ? 0.001 : 0.0),
+                    "Two-band mode is transparent below the clip knee");
+    }
+    require(filteredTone(advanced, 7000, 0.25) < 0.6,
+            "Boosting the bell makes an otherwise linear high tone hit the clipper");
+    require(std::abs(filteredTone(advanced, 80, 0.25) - 1.0) < 1e-10,
+            "The low shelf can keep an equal-level bass tone below the knee");
+    // Both cuts shape the linear response below the knee, and bypass skips them.
+    advanced[oversampling] = 0.0;
+    advanced[hpOn] = advanced[lpOn] = 1.0;
+    advanced[hpFreq] = normalized(hpFreq, 100);
+    advanced[lpFreq] = normalized(lpFreq, 4000);
+    require(filteredTone(advanced, 20) < 0.05 && filteredTone(advanced, 16000) < 0.05,
+            "The independent cuts remove signal at both ends");
+    require(filteredTone(advanced, 500) > 0.99, "The output cuts leave the midband intact");
+    advanced[bypass] = 1.0;
+    require(std::abs(filteredTone(advanced, 20) - 1.0) < 1e-10, "Bypass skips the output cuts");
+    checkFilterOrder();
+
+    auto sweep = defaults;
+    sweep[eqMode] = 1.0;
+    sweep[aType] = 2.0 / 3.0;
+    sweep[aFreq] = normalized(aFreq, 20);
+    sweep[aQ] = 1.0;
+    sweep[aGain] = 1.0;
+    sweep[hpOn] = 1.0;
+    engine.prepare(192000);
+    engine.reset(sweep);
+    auto target = engine.settingsFor(sweep);
+    for (int i = 0; i < 60000; ++i) {
+        if (i % 1000 == 0) {
+            sweep[aGain] = i % 2000 ? 0.0 : 1.0;
+            sweep[hpFreq] = i % 2000 ? 0.0 : 1.0;
+            target = engine.settingsFor(sweep);
+        }
+        engine.advance(target);
+        const double out = engine.process(0, 0.22 * std::sin(2 * pi * 20.0 * i / 192000.0));
+        require(std::isfinite(out) && std::abs(out) < 16.0, "Extreme low-frequency automation remains bounded");
+    }
+    engine.prepare(48000);
     engine.reset(defaults);
     auto targetValues = defaults;
-    targetValues[emphasis] = 1.0;
+    targetValues[bGain] = 1.0;
     targetValues[threshold] = 0.0;
     targetValues[output] = 1.0;
-    const auto target = engine.settingsFor(targetValues);
+    target = engine.settingsFor(targetValues);
     for (int i = 0; i < 18000; ++i) {
         engine.advance(target);
         const double out = engine.process(0, 0.01);

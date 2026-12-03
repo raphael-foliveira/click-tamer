@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(ClickTamer VERSION 0.2.1 LANGUAGES C CXX)
+project(ClickTamer VERSION 0.3.2 LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "This build uses a native Windows editor.")

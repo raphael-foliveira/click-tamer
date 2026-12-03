@@ -1,14 +1,16 @@
 # Click Tamer
 
-Click Tamer is a Windows x64 VST3 clipper for kick transients and buses. Emphasis applies a high-shelf boost before clipping and its inverse after clipping. At unity output, signals below the clipping region pass through flat.
+Click Tamer is a Windows x64 VST3 clipper for kick transients and buses. Its two-band graph controls EQ before the clipper and automatically applies the inverse after clipping. At unity output with the cuts disabled, signals below the clipping region pass through flat.
 
-![Click Tamer 0.2.1 editor with four rotary knobs, teal readouts, and an ivory faceplate](docs/click-tamer-0.2.1.png)
+![Click Tamer editor with two knobs, an emphasis graph, and high-pass and low-pass controls](docs/click-tamer-0.3.2.png)
 
 - **Clip** switches between a rounded soft knee and a hard ceiling.
 - **Oversampling** offers Off, 2×, and 4× with 0, 20, and 40 samples of plug-in latency respectively.
-- **Threshold** sets the internal ceiling. **Shelf Frequency** aims the emphasis, and **Output** level-matches the result.
+- **Threshold** sets the internal ceiling, and **Output** level-matches the result.
+- **Emphasis** has two draggable bands. Each can be a low shelf, bell, or high shelf. The dashed curve shows the inverse EQ after clipping.
+- **Filters** offers an input high-pass to control how much bass drives the clipper and an output low-pass to tame generated highs. The dotted trace shows the enabled cuts’ combined linear response.
 
-New and version 0.1.0 sessions default to Soft with 4× oversampling. For tracking, select Off with the transport stopped. For conventional broadband clipping, set Emphasis to 0 dB.
+New instances default to Soft with 4× oversampling and both band gains at 0 dB. For tracking, select Off with the transport stopped.
 
 The Windows VST3 is a folder bundle. Copy the entire `ClickTamer.vst3` folder into `C:\Program Files\Common Files\VST3` and rescan the plug-ins in your DAW.
 

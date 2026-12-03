@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <initializer_list>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -15,8 +16,8 @@ namespace click {
 
 const FUID processorId(0x2C771D4E, 0x8BD040DC, 0xA2E09F1F, 0x4A5A8B01);
 const FUID controllerId(0x362FAFF2, 0xDE94494C, 0xB16403C5, 0xDA330A73);
-using Values = std::array<double, parameterCount>;
 constexpr std::array<const char*, 3> modeMessages { "ClickTamer.Off", "ClickTamer.2x", "ClickTamer.4x" };
+constexpr char curveRateMessage[] = "ClickTamer.CurveSampleRate";
 
 static bool readState(IBStream* state, Values& values)
 {
@@ -24,10 +25,10 @@ static bool readState(IBStream* state, Values& values)
         return false;
     IBStreamer stream(state, kLittleEndian);
     int32 version = 0;
-    if (!stream.readInt32(version) || (version != 1 && version != 2))
+    if (!stream.readInt32(version) || version < 1 || version > 4)
         return false;
     values = defaults;
-    const unsigned count = version == 1 ? oversampling : parameterCount;
+    const unsigned count = version == 1 ? oversampling : version == 2 ? eqMode : parameterCount;
     for (unsigned i = 0; i < count; ++i) {
         auto& value = values[i];
         if (!stream.readDouble(value) || !std::isfinite(value))
@@ -35,6 +36,10 @@ static bool readState(IBStream* state, Values& values)
         value = std::clamp(value, 0.0, 1.0);
     }
     values[oversampling] = static_cast<unsigned>(modeFor(values[oversampling])) * 0.5;
+    if (version <= 2 || (version == 3 && values[eqMode] < 0.5))
+        migrateQuickShelf(values);
+    for (const auto& ids : bands)
+        values[ids.type] = static_cast<unsigned>(bandType(values[ids.type])) / 3.0;
     return true;
 }
 
@@ -78,7 +83,12 @@ public:
 
     uint32 PLUGIN_API getTailSamples() override
     {
-        return getLatencySamples() + static_cast<uint32>(processSetup.sampleRate * 0.05);
+        const auto values = snapshot();
+        const bool bell = bandType(values[aType]) == BandType::bell ||
+                          bandType(values[bType]) == BandType::bell;
+        const double seconds = bell ? 4.0
+            : (values[hpOn] >= 0.5 || values[lpOn] >= 0.5) ? 0.3 : 0.05;
+        return getLatencySamples() + static_cast<uint32>(processSetup.sampleRate * seconds);
     }
 
     tresult PLUGIN_API notify(IMessage* message) override
@@ -102,6 +112,13 @@ public:
         if (status == kResultOk) {
             engine.prepare(setup.sampleRate);
             engine.reset(snapshot());
+            if (auto message = owned(allocateMessage())) {
+                message->setMessageID(curveRateMessage);
+                if (auto* attributes = message->getAttributes()) {
+                    attributes->setFloat("Rate", setup.sampleRate);
+                    sendMessage(message);
+                }
+            }
         }
         return status;
     }
@@ -119,7 +136,7 @@ public:
             return kInvalidArgument;
         IBStreamer stream(state, kLittleEndian);
         const auto values = snapshot();
-        return stream.writeInt32(2) && stream.writeDoubleArray(values.data(), parameterCount)
+        return stream.writeInt32(4) && stream.writeDoubleArray(values.data(), parameterCount)
             ? kResultOk : kResultFalse;
     }
 
@@ -177,6 +194,8 @@ private:
                 auto* queue = changes->getParameterData(i);
                 if (queue && queue->getParameterId() < parameterCount && queue->getPointCount() > 0) {
                     const auto id = queue->getParameterId();
+                    if (id == emphasis || id == frequency || id == eqMode)
+                        continue;
                     auto& point = points[id];
                     point.queue = queue;
                     if (id == oversampling)
@@ -256,13 +275,15 @@ private:
 
 class ControlParameter final : public RangeParameter {
 public:
-    ControlParameter(const TChar* title, ParamID id, const TChar* unit, double lo, double hi)
+    ControlParameter(const TChar* title, ParamID id, const TChar* unit, double lo, double hi,
+                     int32 flags = ParameterInfo::kCanAutomate)
         : RangeParameter(title, id, unit, lo, hi, plain(id, defaults[id]), 0,
-                         ParameterInfo::kCanAutomate)
+                         flags)
     {
         info.defaultNormalizedValue = defaults[id];
         setNormalized(defaults[id]);
-        setPrecision(id == frequency ? 0 : 1);
+        const bool inHz = id == frequency || id == aFreq || id == bFreq || id == hpFreq || id == lpFreq;
+        setPrecision(inHz ? 0 : (id == aQ || id == bQ ? 2 : 1));
     }
 
     ParamValue toPlain(ParamValue value) const override { return plain(info.id, value); }
@@ -274,9 +295,10 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
     const auto status = EditController::initialize(context);
     if (status != kResultOk)
         return status;
-    parameters.addParameter(new ControlParameter(STR16("Emphasis"), emphasis, STR16("dB"), 0, 18));
+    constexpr int32 legacyFlags = ParameterInfo::kIsHidden | ParameterInfo::kIsReadOnly;
+    parameters.addParameter(new ControlParameter(STR16("Emphasis"), emphasis, STR16("dB"), 0, 18, legacyFlags));
     parameters.addParameter(new ControlParameter(STR16("Threshold"), threshold, STR16("dBFS"), -36, 0));
-    parameters.addParameter(new ControlParameter(STR16("Shelf Frequency"), frequency, STR16("Hz"), 1000, 12000));
+    parameters.addParameter(new ControlParameter(STR16("Shelf Frequency"), frequency, STR16("Hz"), 1000, 12000, legacyFlags));
     parameters.addParameter(new ControlParameter(STR16("Output"), output, STR16("dB"), -12, 12));
     parameters.addParameter(STR16("Bypass"), nullptr, 1, 0.0,
                             ParameterInfo::kCanAutomate | ParameterInfo::kIsBypass, bypass);
@@ -292,7 +314,41 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
     shapes->appendString(STR16("Soft"));
     shapes->appendString(STR16("Hard"));
     parameters.addParameter(shapes);
+    const auto addChoice = [this](const TChar* name, Parameter id, std::initializer_list<const TChar*> items) {
+        auto* list = new StringListParameter(name, id, nullptr, ParameterInfo::kCanAutomate | ParameterInfo::kIsList);
+        for (const auto* item : items)
+            list->appendString(item);
+        list->getInfo().defaultNormalizedValue = defaults[id];
+        list->setNormalized(defaults[id]);
+        parameters.addParameter(list);
+    };
+    parameters.addParameter(STR16("Legacy Mode"), nullptr, 1, defaults[eqMode], legacyFlags, eqMode);
+    addChoice(STR16("Band A Type"), aType, {STR16("Off"), STR16("Low Shelf"), STR16("Bell"), STR16("High Shelf")});
+    addChoice(STR16("Band B Type"), bType, {STR16("Off"), STR16("Low Shelf"), STR16("Bell"), STR16("High Shelf")});
+    parameters.addParameter(new ControlParameter(STR16("Band A Gain"), aGain, STR16("dB"), -18, 18));
+    parameters.addParameter(new ControlParameter(STR16("Band B Gain"), bGain, STR16("dB"), -18, 18));
+    parameters.addParameter(new ControlParameter(STR16("Band A Frequency"), aFreq, STR16("Hz"), 20, 20000));
+    parameters.addParameter(new ControlParameter(STR16("Band B Frequency"), bFreq, STR16("Hz"), 20, 20000));
+    parameters.addParameter(new ControlParameter(STR16("Band A Q"), aQ, nullptr, 0.25, 8));
+    parameters.addParameter(new ControlParameter(STR16("Band B Q"), bQ, nullptr, 0.25, 8));
+    addChoice(STR16("Input High-Pass"), hpOn, {STR16("Off"), STR16("On")});
+    addChoice(STR16("Output Low-Pass"), lpOn, {STR16("Off"), STR16("On")});
+    parameters.addParameter(new ControlParameter(STR16("Input High-Pass Frequency"), hpFreq, STR16("Hz"), 20, 2000));
+    parameters.addParameter(new ControlParameter(STR16("Output Low-Pass Frequency"), lpFreq, STR16("Hz"), 1000, 20000));
     return kResultOk;
+}
+
+tresult PLUGIN_API Controller::notify(IMessage* message)
+{
+    if (message && message->getMessageID() && std::strcmp(message->getMessageID(), curveRateMessage) == 0) {
+        double rate = 0.0;
+        if (auto* attributes = message->getAttributes()) {
+            if (attributes->getFloat("Rate", rate) == kResultOk && std::isfinite(rate) && rate > 0.0)
+                sampleRate.store(rate, std::memory_order_relaxed);
+        }
+        return kResultOk;
+    }
+    return EditController::notify(message);
 }
 
 tresult PLUGIN_API Controller::setComponentState(IBStream* state)
@@ -331,8 +387,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id, ParamValue value)
 
 BEGIN_FACTORY_DEF("Click Tamer", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(click::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "Click Tamer", Vst::kDistributable, "Fx|Distortion", "0.2.1", kVstVersionString,
+           "Click Tamer", Vst::kDistributable, "Fx|Distortion", "0.3.2", kVstVersionString,
            click::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(click::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "Click Tamer Controller", 0, "", "0.2.1", kVstVersionString, click::Controller::create)
+           "Click Tamer Controller", 0, "", "0.3.2", kVstVersionString, click::Controller::create)
 END_FACTORY
