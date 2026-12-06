@@ -60,7 +60,6 @@ static void checkFilterOrder()
     auto values = defaults;
     values[shape] = 1.0;
     values[threshold] = normalized(threshold, -12);
-    values[hpOn] = values[lpOn] = 1.0;
     values[hpFreq] = normalized(hpFreq, 150);
     values[lpFreq] = normalized(lpFreq, 4000);
     values[bGain] = normalized(bGain, 9);
@@ -68,7 +67,8 @@ static void checkFilterOrder()
     for (const double mode : {0.0, 0.5, 1.0}) {
         values[oversampling] = mode;
         auto clipOnly = values;
-        clipOnly[hpOn] = clipOnly[lpOn] = 0.0;
+        clipOnly[hpFreq] = defaults[hpFreq];
+        clipOnly[lpFreq] = defaults[lpFreq];
         auto bypassed = values;
         bypassed[bypass] = 1.0;
         Engine actual, clip, dry;
@@ -171,16 +171,22 @@ int main()
     }
     require(filteredTone(advanced, 7000, 0.25) < 0.6,
             "Boosting the bell makes an otherwise linear high tone hit the clipper");
+    auto emphasisOff = advanced;
+    emphasisOff[emphasisOn] = 0.0;
+    require(std::abs(filteredTone(emphasisOff, 7000, 0.25) - 1.0) < 1e-10,
+            "Turning emphasis off skips both EQ stages at their stored settings");
     require(std::abs(filteredTone(advanced, 80, 0.25) - 1.0) < 1e-10,
             "The low shelf can keep an equal-level bass tone below the knee");
     // Both cuts shape the linear response below the knee, and bypass skips them.
     advanced[oversampling] = 0.0;
-    advanced[hpOn] = advanced[lpOn] = 1.0;
     advanced[hpFreq] = normalized(hpFreq, 100);
     advanced[lpFreq] = normalized(lpFreq, 4000);
     require(filteredTone(advanced, 20) < 0.05 && filteredTone(advanced, 16000) < 0.05,
             "The independent cuts remove signal at both ends");
     require(filteredTone(advanced, 500) > 0.99, "The output cuts leave the midband intact");
+    advanced[emphasisOn] = 0.0;
+    require(filteredTone(advanced, 20) < 0.05 && filteredTone(advanced, 16000) < 0.05,
+            "Both cut filters stay active with emphasis off");
     advanced[bypass] = 1.0;
     require(std::abs(filteredTone(advanced, 20) - 1.0) < 1e-10, "Bypass skips the output cuts");
     checkFilterOrder();
@@ -191,7 +197,6 @@ int main()
     sweep[aFreq] = normalized(aFreq, 20);
     sweep[aQ] = 1.0;
     sweep[aGain] = 1.0;
-    sweep[hpOn] = 1.0;
     engine.prepare(192000);
     engine.reset(sweep);
     auto target = engine.settingsFor(sweep);
@@ -199,6 +204,7 @@ int main()
         if (i % 1000 == 0) {
             sweep[aGain] = i % 2000 ? 0.0 : 1.0;
             sweep[hpFreq] = i % 2000 ? 0.0 : 1.0;
+            sweep[emphasisOn] = i % 4000 ? 1.0 : 0.0;
             target = engine.settingsFor(sweep);
         }
         engine.advance(target);

@@ -9,7 +9,7 @@ namespace click {
 enum Parameter : unsigned {
     emphasis, threshold, frequency, output, bypass, oversampling, shape,
     eqMode, aType, aGain, aFreq, aQ, bType, bGain, bFreq, bQ,
-    hpOn, hpFreq, lpOn, lpFreq, parameterCount
+    hpOn, hpFreq, lpOn, lpFreq, emphasisOn, parameterCount
 };
 constexpr double pi = 3.14159265358979323846;
 inline double fromLog(double n, double lo, double hi) { return lo * std::pow(hi / lo, n); }
@@ -18,8 +18,13 @@ inline const std::array<double, parameterCount> defaults {
     6.0 / 18.0, 27.0 / 36.0, 0.5041489057958163, 0.5, 0.0, 1.0, 0.0,
     1.0, 1.0 / 3.0, 0.5, toLog(250, 20, 20000), toLog(1, 0.25, 8),
     1.0, 0.5, toLog(3500, 20, 20000), toLog(1, 0.25, 8),
-    0.0, toLog(35, 20, 2000), 0.0, toLog(12000, 1000, 20000)
+    0.0, 0.0, 0.0, 1.0, 1.0
 };
+
+inline bool cutEnabled(unsigned id, double value)
+{
+    return id == hpFreq ? value > 0.0 : value < 1.0;
+}
 
 enum class Oversampling : unsigned { off, x2, x4 };
 
@@ -155,6 +160,8 @@ inline EmphasisFilters emphasisFilters(double rate, Oversampling mode, const Val
     const double internalRate = rate * (1 << static_cast<unsigned>(mode));
     const double maxHz = 0.45 * rate;
     EmphasisFilters filters {{}, internalRate};
+    if (values[emphasisOn] < 0.5)
+        return filters;
     for (unsigned i = 0; i < bands.size(); ++i) {
         const auto ids = bands[i];
         const auto type = bandType(values[ids.type]);
@@ -376,8 +383,8 @@ public:
         settings.trim = gain(plain(output, values[output]));
         settings.dry = plain(bypass, values[bypass]);
         settings.hard = plain(shape, values[shape]);
-        settings.highPass = plain(hpOn, values[hpOn]);
-        settings.lowPass = plain(lpOn, values[lpOn]);
+        settings.highPass = cutEnabled(hpFreq, values[hpFreq]);
+        settings.lowPass = cutEnabled(lpFreq, values[lpFreq]);
         return settings;
     }
 

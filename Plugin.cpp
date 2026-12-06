@@ -1,6 +1,8 @@
 #include "Plugin.h"
 #include "Dsp.h"
 #include "base/source/fstreamer.h"
+#include "pluginterfaces/base/fstrdefs.h"
+#include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/vst/ivstmessage.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "public.sdk/source/main/pluginfactory.h"
@@ -25,10 +27,11 @@ static bool readState(IBStream* state, Values& values)
         return false;
     IBStreamer stream(state, kLittleEndian);
     int32 version = 0;
-    if (!stream.readInt32(version) || version < 1 || version > 4)
+    if (!stream.readInt32(version) || version < 1 || version > 5)
         return false;
     values = defaults;
-    const unsigned count = version == 1 ? oversampling : version == 2 ? eqMode : parameterCount;
+    const unsigned count = version == 1 ? oversampling : version == 2 ? eqMode
+        : version < 5 ? emphasisOn : parameterCount;
     for (unsigned i = 0; i < count; ++i) {
         auto& value = values[i];
         if (!stream.readDouble(value) || !std::isfinite(value))
@@ -38,6 +41,11 @@ static bool readState(IBStream* state, Values& values)
     values[oversampling] = static_cast<unsigned>(modeFor(values[oversampling])) * 0.5;
     if (version <= 2 || (version == 3 && values[eqMode] < 0.5))
         migrateQuickShelf(values);
+    if (version < 5) {
+        // Leave an enabled cut at its saved frequency, even at the old end stop.
+        values[hpFreq] = values[hpOn] < 0.5 ? 0.0 : std::max(values[hpFreq], 1e-6);
+        values[lpFreq] = values[lpOn] < 0.5 ? 1.0 : std::min(values[lpFreq], 1.0 - 1e-6);
+    }
     for (const auto& ids : bands)
         values[ids.type] = static_cast<unsigned>(bandType(values[ids.type])) / 3.0;
     return true;
@@ -84,10 +92,10 @@ public:
     uint32 PLUGIN_API getTailSamples() override
     {
         const auto values = snapshot();
-        const bool bell = bandType(values[aType]) == BandType::bell ||
-                          bandType(values[bType]) == BandType::bell;
+        const bool bell = values[emphasisOn] >= 0.5 &&
+            (bandType(values[aType]) == BandType::bell || bandType(values[bType]) == BandType::bell);
         const double seconds = bell ? 4.0
-            : (values[hpOn] >= 0.5 || values[lpOn] >= 0.5) ? 0.3 : 0.05;
+            : (cutEnabled(hpFreq, values[hpFreq]) || cutEnabled(lpFreq, values[lpFreq])) ? 0.3 : 0.05;
         return getLatencySamples() + static_cast<uint32>(processSetup.sampleRate * seconds);
     }
 
@@ -136,7 +144,7 @@ public:
             return kInvalidArgument;
         IBStreamer stream(state, kLittleEndian);
         const auto values = snapshot();
-        return stream.writeInt32(4) && stream.writeDoubleArray(values.data(), parameterCount)
+        return stream.writeInt32(5) && stream.writeDoubleArray(values.data(), parameterCount)
             ? kResultOk : kResultFalse;
     }
 
@@ -194,7 +202,7 @@ private:
                 auto* queue = changes->getParameterData(i);
                 if (queue && queue->getParameterId() < parameterCount && queue->getPointCount() > 0) {
                     const auto id = queue->getParameterId();
-                    if (id == emphasis || id == frequency || id == eqMode)
+                    if (id == emphasis || id == frequency || id == eqMode || id == hpOn || id == lpOn)
                         continue;
                     auto& point = points[id];
                     point.queue = queue;
@@ -288,6 +296,23 @@ public:
 
     ParamValue toPlain(ParamValue value) const override { return plain(info.id, value); }
     ParamValue toNormalized(ParamValue value) const override { return normalized(info.id, value); }
+
+    void toString(ParamValue value, String128 string) const override
+    {
+        if ((info.id == hpFreq || info.id == lpFreq) && !cutEnabled(info.id, value))
+            UString(string, 128).assign(STR16("Off"));
+        else
+            RangeParameter::toString(value, string);
+    }
+
+    bool fromString(const TChar* string, ParamValue& value) const override
+    {
+        if ((info.id == hpFreq || info.id == lpFreq) && tstrcmp(string, STR16("Off")) == 0) {
+            value = defaults[info.id];
+            return true;
+        }
+        return RangeParameter::fromString(string, value);
+    }
 };
 
 tresult PLUGIN_API Controller::initialize(FUnknown* context)
@@ -331,10 +356,11 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
     parameters.addParameter(new ControlParameter(STR16("Band B Frequency"), bFreq, STR16("Hz"), 20, 20000));
     parameters.addParameter(new ControlParameter(STR16("Band A Q"), aQ, nullptr, 0.25, 8));
     parameters.addParameter(new ControlParameter(STR16("Band B Q"), bQ, nullptr, 0.25, 8));
-    addChoice(STR16("Input High-Pass"), hpOn, {STR16("Off"), STR16("On")});
-    addChoice(STR16("Output Low-Pass"), lpOn, {STR16("Off"), STR16("On")});
+    parameters.addParameter(STR16("Legacy High-Pass Switch"), nullptr, 1, defaults[hpOn], legacyFlags, hpOn);
+    parameters.addParameter(STR16("Legacy Low-Pass Switch"), nullptr, 1, defaults[lpOn], legacyFlags, lpOn);
     parameters.addParameter(new ControlParameter(STR16("Input High-Pass Frequency"), hpFreq, STR16("Hz"), 20, 2000));
     parameters.addParameter(new ControlParameter(STR16("Output Low-Pass Frequency"), lpFreq, STR16("Hz"), 1000, 20000));
+    addChoice(STR16("Emphasis EQ"), emphasisOn, {STR16("Off"), STR16("On")});
     return kResultOk;
 }
 
@@ -387,8 +413,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id, ParamValue value)
 
 BEGIN_FACTORY_DEF("Click Tamer", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(click::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "Click Tamer", Vst::kDistributable, "Fx|Distortion", "0.3.2", kVstVersionString,
+           "Click Tamer", Vst::kDistributable, "Fx|Distortion", "0.3.3", kVstVersionString,
            click::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(click::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "Click Tamer Controller", 0, "", "0.3.2", kVstVersionString, click::Controller::create)
+           "Click Tamer Controller", 0, "", "0.3.3", kVstVersionString, click::Controller::create)
 END_FACTORY

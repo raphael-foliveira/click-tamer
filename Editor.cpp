@@ -15,34 +15,36 @@ using namespace Gdiplus;
 namespace click {
 namespace {
 
-constexpr int width = 600, height = 535;
+constexpr int width = 600, height = 550;
 constexpr wchar_t windowClass[] = L"ClickTamerEditor_2C771D4E";
 const ViewRect initialRect(0, 0, width, height);
 const Color chassis(32, 42, 42), rail(35, 47, 48), railEdge(74, 88, 87);
 const Color paper(237, 231, 214), ink(37, 52, 51), muted(168, 187, 181);
 const Color accent(1, 103, 90), mint(158, 237, 215), amber(248, 199, 131);
-constexpr std::array<unsigned, 17> order {
-    threshold, output, shape, oversampling, bypass,
-    aType, aFreq, aGain, aQ, bType, bFreq, bGain, bQ, hpOn, hpFreq, lpOn, lpFreq
+constexpr std::array<unsigned, 16> order {
+    threshold, output, shape, oversampling, bypass, emphasisOn,
+    aType, aFreq, aGain, aQ, bType, bFreq, bGain, bQ, hpFreq, lpFreq
 };
 constexpr std::array<const wchar_t*, 2> names { L"Threshold", L"Output" };
 constexpr std::array<float, 2> knobCenters {162.f, 438.f};
 constexpr std::array<const wchar_t*, 4> typeNames {L"Off", L"Low shelf", L"Bell", L"High shelf"};
 constexpr float plotLeft = 55, plotTop = 264, plotWidth = 509, plotHeight = 151;
-constexpr float bandRow = 438, cutRow = 485, controlHeight = 30;
+constexpr float bandRow = 438, controlHeight = 30;
+constexpr float cutCenterY = 508;
+const RectF emphasisSwitch(113, 225, 52, 25);
+struct CutKnob { Parameter id; float x; const wchar_t* name; };
+constexpr CutKnob cutKnobs[] {{hpFreq, 162, L"High-pass"}, {lpFreq, 438, L"Low-pass"}};
 
 bool stepped(unsigned id)
 {
     return id == shape || id == oversampling || id == bypass ||
-           id == aType || id == bType || id == hpOn || id == lpOn;
+           id == aType || id == bType || id == emphasisOn;
 }
 
 struct ControlBox { Parameter id; float x, y, width; };
-constexpr std::array<ControlBox, 12> eqBoxes {{
+constexpr std::array<ControlBox, 8> eqBoxes {{
     {aType, 49, bandRow, 83}, {aFreq, 137, bandRow, 56}, {aGain, 198, bandRow, 47}, {aQ, 250, bandRow, 46},
-    {bType, 328, bandRow, 83}, {bFreq, 416, bandRow, 56}, {bGain, 477, bandRow, 47}, {bQ, 529, bandRow, 46},
-    {hpOn, 145, cutRow, 67}, {hpFreq, 217, cutRow, 65},
-    {lpOn, 302, cutRow, 67}, {lpFreq, 374, cutRow, 65}
+    {bType, 328, bandRow, 83}, {bFreq, 416, bandRow, 56}, {bGain, 477, bandRow, 47}, {bQ, 529, bandRow, 46}
 }};
 
 void label(Graphics& canvas, const wchar_t* value, float x, float y, float w, float h,
@@ -92,10 +94,11 @@ PointF radial(float cx, float cy, float radius, double angle)
             cy + radius * static_cast<float>(std::sin(angle))};
 }
 
-void knob(Graphics& canvas, float cx, float cy, float value, bool focused, bool bypassed)
+void knob(Graphics& canvas, float cx, float cy, float value, bool focused, bool bypassed,
+          Color activeTrack = accent)
 {
     const Color markings(103, 116, 105), rimDark(22, 30, 31);
-    const Color position = bypassed ? markings : accent;
+    const Color position = bypassed ? markings : activeTrack;
     const RectF dial(cx - 46, cy - 46, 92, 92);
     const auto radians = [](double degrees) { return degrees * pi / 180.0; };
 
@@ -279,7 +282,7 @@ private:
                     return 0;
                 SetFocus(hwnd);
                 focused = id;
-                if (id == bypass || id == hpOn || id == lpOn) {
+                if (id == bypass || id == emphasisOn) {
                     if (message == WM_LBUTTONDOWN)
                         edit(id, 1.0 - controller->getParamNormalized(id));
                 } else if (id == aType || id == bType) {
@@ -391,6 +394,11 @@ private:
     {
         const double px = logicalX(x);
         const double py = y / verticalScale();
+        if (emphasisSwitch.Contains(static_cast<float>(px), static_cast<float>(py)))
+            return emphasisOn;
+        for (const auto& cut : cutKnobs)
+            if (std::hypot(px - cut.x, py - cutCenterY) <= 24)
+                return cut.id;
         for (const auto& box : eqBoxes) {
             if (px >= box.x && px <= box.x + box.width && py >= box.y && py <= box.y + controlHeight)
                 return enabled(box.id) ? static_cast<int>(box.id) : -1;
@@ -414,6 +422,8 @@ private:
     bool enabled(unsigned id) const
     {
         if (id >= aType && id <= bQ) {
+            if (controller->getParamNormalized(emphasisOn) < 0.5)
+                return false;
             const auto ids = bands[id >= bType ? 1 : 0];
             const auto type = bandType(controller->getParamNormalized(ids.type));
             if (id == ids.type) return true;
@@ -567,10 +577,18 @@ private:
         constexpr float areaX = 16, areaWidth = 568;
         const Color graphEdge(76, 104, 99), shadow(152, 126, 91);
         const Color cutsInk(173, 201, 241);
-        const bool highPass = displayed[hpOn] >= 0.5, lowPass = displayed[lpOn] >= 0.5;
+        const bool emphasisActive = displayed[emphasisOn] >= 0.5;
+        const bool highPass = cutEnabled(hpFreq, displayed[hpFreq]);
+        const bool lowPass = cutEnabled(lpFreq, displayed[lpFreq]);
         const bool showCuts = highPass || lowPass;
         finish(canvas, RectF(areaX, 216, areaWidth, 259), 9, Color(41, 56, 56), Color(29, 43, 45), railEdge);
         label(canvas, L"Emphasis", 27, 222, 86, 31, 15, paper, true);
+        const bool switchLit = emphasisActive && !off;
+        rounded(canvas, emphasisSwitch.X, emphasisSwitch.Y, emphasisSwitch.Width, emphasisSwitch.Height,
+                8, switchLit ? Color(128, 214, 194) : Color(23, 36, 38),
+                hasFocus && focused == emphasisOn ? mint : railEdge);
+        label(canvas, emphasisActive ? L"On" : L"Off", emphasisSwitch.X, emphasisSwitch.Y,
+              emphasisSwitch.Width, emphasisSwitch.Height, 12, switchLit ? ink : paper, true, true);
 
         const RectF plot(plotLeft, plotTop, plotWidth, plotHeight);
         SolidBrush gridBack(Color(21, 33, 35));
@@ -626,9 +644,11 @@ private:
         cutPen.SetDashStyle(DashStyleDot);
         if (showCuts)
             canvas.DrawLines(&cutPen, cutsLine.data(), static_cast<INT>(cutsLine.size()));
-        canvas.DrawLines(&ghost, after.data(), static_cast<INT>(after.size()));
-        canvas.DrawLines(&invert, after.data(), static_cast<INT>(after.size()));
-        canvas.DrawLines(&emphasisPen, before.data(), static_cast<INT>(before.size()));
+        if (emphasisActive) {
+            canvas.DrawLines(&ghost, after.data(), static_cast<INT>(after.size()));
+            canvas.DrawLines(&invert, after.data(), static_cast<INT>(after.size()));
+            canvas.DrawLines(&emphasisPen, before.data(), static_cast<INT>(before.size()));
+        }
         canvas.Restore(saved);
         for (unsigned i = 0; i < bands.size(); ++i) {
             if (!enabled(bands[i].gain)) continue;
@@ -645,22 +665,39 @@ private:
             label(canvas, i == 0 ? L"A" : L"B", p.X - 8, p.Y - 9, 16, 18, 10, ink, true, true);
         }
 
-        label(canvas, L"A", 27, bandRow, 19, controlHeight, 13, mint, true);
-        label(canvas, L"B", 306, bandRow, 19, controlHeight, 13, amber, true);
-        finish(canvas, RectF(16, 479, 568, 43), 9, Color(46, 60, 59), Color(36, 49, 49), railEdge);
-        label(canvas, L"Filters", 27, cutRow, 109, controlHeight, 13, paper, true);
+        label(canvas, L"A", 27, bandRow, 19, controlHeight, 13, emphasisActive ? mint : muted, true);
+        label(canvas, L"B", 306, bandRow, 19, controlHeight, 13, emphasisActive ? amber : muted, true);
         for (const auto& box : eqBoxes)
             drawEqControl(canvas, box, hasFocus);
+
+        finish(canvas, RectF(16, 479, 568, 58), 9, Color(46, 60, 59), Color(36, 49, 49), railEdge);
+        label(canvas, L"Filters", 27, 479, 90, 58, 13, paper, true);
+        for (const auto& cut : cutKnobs) {
+            const double n = displayed[cut.id];
+            const bool active = cutEnabled(cut.id, n);
+            const auto savedKnob = canvas.Save();
+            canvas.TranslateTransform(cut.x, cutCenterY);
+            canvas.ScaleTransform(0.42f, 0.42f);
+            knob(canvas, 0, 0, static_cast<float>(n), hasFocus && focused == cut.id, off || !active, mint);
+            canvas.Restore(savedKnob);
+            wchar_t value[24] = L"Off";
+            if (active) {
+                const double hz = plain(cut.id, n);
+                if (hz >= 1000.0) swprintf_s(value, L"%.2f kHz", hz / 1000.0);
+                else swprintf_s(value, L"%.0f Hz", hz);
+            }
+            label(canvas, cut.name, cut.x + 31, 488, 92, 20, 13, paper, true);
+            label(canvas, value, cut.x + 31, 507, 92, 20, 13, active && !off ? mint : muted);
+        }
     }
 
     void drawEqControl(Graphics& canvas, const ControlBox& box, bool hasFocus)
     {
         const unsigned id = box.id;
         const bool usable = enabled(id);
-        const bool lit = (id == hpOn || id == lpOn) && displayed[id] >= 0.5;
-        const bool focusedBox = hasFocus && focused == static_cast<int>(id);
+        const bool focusedBox = usable && hasFocus && focused == static_cast<int>(id);
         rounded(canvas, box.x, box.y, box.width, controlHeight, 7,
-                lit ? Color(90, 170, 151) : Color(23, 36, 38), focusedBox ? mint : railEdge);
+                Color(23, 36, 38), focusedBox ? mint : railEdge);
         wchar_t value[32] {};
         const double amount = plain(id, displayed[id]);
         if (id == aType || id == bType) {
@@ -670,15 +707,13 @@ private:
             else swprintf_s(value, L"Q —");
         } else if (id == aGain || id == bGain) {
             swprintf_s(value, L"%+.1f", amount);
-        } else if (id == hpOn || id == lpOn) {
-            swprintf_s(value, L"%s %s", id == hpOn ? L"HP" : L"LP", lit ? L"On" : L"Off");
         } else if (amount >= 1000.0) {
             swprintf_s(value, L"%.2fk", amount / 1000.0);
         } else {
             swprintf_s(value, L"%.0f Hz", amount);
         }
         label(canvas, value, box.x, box.y, box.width, controlHeight, 12,
-              lit ? ink : usable ? paper : Color(133, 155, 150), lit || focusedBox, true);
+              usable ? paper : Color(133, 155, 150), focusedBox, true);
     }
 
     void draw(HDC dc)
