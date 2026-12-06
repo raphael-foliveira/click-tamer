@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
-project(ClickTamer VERSION 0.3.3 LANGUAGES C CXX)
+# Embed MSVC debug information to avoid the compiler PDB service during
+# CMake's compiler checks and object compilation. Respect explicit overrides.
+if(NOT DEFINED CMAKE_MSVC_DEBUG_INFORMATION_FORMAT)
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+endif()
+project(ClickTamer VERSION 0.3.5 LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "This build uses a native Windows editor.")
@@ -19,6 +24,21 @@ set(public_sdk_SOURCE_DIR "${VST3_SDK_PATH}/public.sdk")
 include(SMTG_AddVST3Library)
 
 smtg_add_vst3plugin(ClickTamer Plugin.cpp Editor.cpp Dsp.h Plugin.h)
+get_property(click_tamer_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(SMTG_CREATE_BUNDLE_FOR_WINDOWS AND NOT click_tamer_multi_config)
+    # The SDK sets the bundle's binary directory only for multi-config generators.
+    get_target_property(click_tamer_bundle ClickTamer SMTG_PLUGIN_PACKAGE_PATH)
+    get_target_property(click_tamer_contents ClickTamer SMTG_PLUGIN_PACKAGE_CONTENTS)
+    get_target_property(click_tamer_arch ClickTamer SMTG_WIN_ARCHITECTURE_NAME)
+    set_property(TARGET ClickTamer PROPERTY LIBRARY_OUTPUT_DIRECTORY
+        "${click_tamer_bundle}/${click_tamer_contents}/${click_tamer_arch}")
+endif()
+if(MSVC AND CMAKE_MSVC_DEBUG_INFORMATION_FORMAT STREQUAL "Embedded")
+    # The SDK adds /Zi after CMake's /Z7 for plug-in Release targets.
+    get_target_property(click_tamer_compile_options ClickTamer COMPILE_OPTIONS)
+    list(REMOVE_ITEM click_tamer_compile_options "$<$<CONFIG:RELEASE>:/Zi>")
+    set_property(TARGET ClickTamer PROPERTY COMPILE_OPTIONS "${click_tamer_compile_options}")
+endif()
 target_link_libraries(ClickTamer PRIVATE sdk gdiplus)
 target_compile_features(ClickTamer PRIVATE cxx_std_17)
 target_compile_definitions(ClickTamer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)

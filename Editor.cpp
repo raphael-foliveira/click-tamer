@@ -15,7 +15,7 @@ using namespace Gdiplus;
 namespace click {
 namespace {
 
-constexpr int width = 600, height = 550;
+constexpr int width = 600, height = 582;
 constexpr wchar_t windowClass[] = L"ClickTamerEditor_2C771D4E";
 const ViewRect initialRect(0, 0, width, height);
 const Color chassis(32, 42, 42), rail(35, 47, 48), railEdge(74, 88, 87);
@@ -28,10 +28,11 @@ constexpr std::array<unsigned, 16> order {
 constexpr std::array<const wchar_t*, 2> names { L"Threshold", L"Output" };
 constexpr std::array<float, 2> knobCenters {162.f, 438.f};
 constexpr std::array<const wchar_t*, 4> typeNames {L"Off", L"Low shelf", L"Bell", L"High shelf"};
-constexpr float plotLeft = 55, plotTop = 264, plotWidth = 509, plotHeight = 151;
-constexpr float bandRow = 438, controlHeight = 30;
-constexpr float cutCenterY = 508;
-const RectF emphasisSwitch(113, 225, 52, 25);
+constexpr float modeRow = 211, responseTop = 248;
+constexpr float plotLeft = 55, plotTop = responseTop + 48, plotWidth = 509, plotHeight = 151;
+constexpr float bandRow = responseTop + 222, controlHeight = 30;
+constexpr float cutTop = responseTop + 263, cutCenterY = cutTop + 29;
+const RectF emphasisSwitch(113, responseTop + 9, 52, 25);
 struct CutKnob { Parameter id; float x; const wchar_t* name; };
 constexpr CutKnob cutKnobs[] {{hpFreq, 162, L"High-pass"}, {lpFreq, 438, L"Low-pass"}};
 
@@ -197,6 +198,9 @@ public:
             close();
             return kResultFalse;
         }
+        controller->pollClipReduction();
+        meterDb = 0.0;
+        meterUpdated = meterHeldUntil = GetTickCount64();
         SetTimer(window, 1, 40, nullptr);
         return CPluginView::attached(parent, type);
     }
@@ -245,6 +249,7 @@ private:
             case WM_ERASEBKGND:
                 return 1;
             case WM_TIMER:
+                updateClipMeter();
                 if (displayRate != controller->curveSampleRate())
                     invalidate();
                 for (unsigned id = 0; id < parameterCount; ++id) {
@@ -403,7 +408,7 @@ private:
             if (px >= box.x && px <= box.x + box.width && py >= box.y && py <= box.y + controlHeight)
                 return enabled(box.id) ? static_cast<int>(box.id) : -1;
         }
-        if (py >= 179 && py <= 211) {
+        if (py >= modeRow && py <= modeRow + 31) {
             if (px >= 86 && px <= 208)
                 return shape;
             if (px >= 303 && px <= 471)
@@ -552,10 +557,50 @@ private:
             InvalidateRect(window, nullptr, FALSE);
     }
 
+    void updateClipMeter()
+    {
+        const auto now = GetTickCount64();
+        const double peak = controller->pollClipReduction();
+        const double db = -20.0 * std::log10(std::max(0.001, 1.0 - peak));
+        const double old = meterDb;
+        if (controller->getParamNormalized(bypass) >= 0.5) {
+            meterDb = 0.0;
+            meterHeldUntil = now;
+        } else if (db >= meterDb) {
+            meterDb = db;
+            meterHeldUntil = now + 120;
+        } else if (now > meterHeldUntil) {
+            const auto releaseMs = now - std::max(meterUpdated, meterHeldUntil);
+            meterDb = std::max(db, meterDb - 0.024 * releaseMs);
+        }
+        meterUpdated = now;
+        if (meterDb != old)
+            invalidate();
+    }
+
+    void drawClipMeter(Graphics& canvas, bool off) const
+    {
+        constexpr float left = 195, top = 174, trackWidth = 211, trackHeight = 9;
+        const Color meterInk(245, 169, 98);
+        const auto db = off ? 0.0 : meterDb;
+        label(canvas, L"Reduction", 118, 167, 71, 23, 13, ink, true);
+        rounded(canvas, left, top, trackWidth, trackHeight, 6, Color(21, 33, 35), railEdge);
+        const auto fill = trackWidth * static_cast<float>(std::min(1.0, db / 24.0));
+        if (fill > 0.0f) {
+            SolidBrush reduction(meterInk);
+            canvas.FillRectangle(&reduction, left + 1.f, top + 1.f, std::max(0.f, fill - 2.f), trackHeight - 2.f);
+        }
+        wchar_t readout[20] {};
+        if (db >= 0.05) swprintf_s(readout, L"−%.1f dB", db);
+        else swprintf_s(readout, L"0.0 dB");
+        label(canvas, readout, 417, 167, 65, 23, 13, db >= 0.05 ? Color(124, 65, 18) : ink,
+              true, true, L"Consolas");
+    }
+
     void segmented(Graphics& canvas, unsigned id, const wchar_t* const* labels, int count,
                    float x, float cell, bool hasFocus, bool bypassed)
     {
-        constexpr float y = 179, h = 31;
+        constexpr float y = modeRow, h = 31;
         rounded(canvas, x, y, cell * count, h, 9, Color(25, 36, 37),
                 hasFocus && focused == id ? mint : railEdge);
         const int selected = static_cast<int>(std::lround(displayed[id] * (count - 1)));
@@ -581,8 +626,8 @@ private:
         const bool highPass = cutEnabled(hpFreq, displayed[hpFreq]);
         const bool lowPass = cutEnabled(lpFreq, displayed[lpFreq]);
         const bool showCuts = highPass || lowPass;
-        finish(canvas, RectF(areaX, 216, areaWidth, 259), 9, Color(41, 56, 56), Color(29, 43, 45), railEdge);
-        label(canvas, L"Emphasis", 27, 222, 86, 31, 15, paper, true);
+        finish(canvas, RectF(areaX, responseTop, areaWidth, 259), 9, Color(41, 56, 56), Color(29, 43, 45), railEdge);
+        label(canvas, L"Emphasis", 27, responseTop + 6, 86, 31, 15, paper, true);
         const bool switchLit = emphasisActive && !off;
         rounded(canvas, emphasisSwitch.X, emphasisSwitch.Y, emphasisSwitch.Width, emphasisSwitch.Height,
                 8, switchLit ? Color(128, 214, 194) : Color(23, 36, 38),
@@ -670,8 +715,8 @@ private:
         for (const auto& box : eqBoxes)
             drawEqControl(canvas, box, hasFocus);
 
-        finish(canvas, RectF(16, 479, 568, 58), 9, Color(46, 60, 59), Color(36, 49, 49), railEdge);
-        label(canvas, L"Filters", 27, 479, 90, 58, 13, paper, true);
+        finish(canvas, RectF(16, cutTop, 568, 58), 9, Color(46, 60, 59), Color(36, 49, 49), railEdge);
+        label(canvas, L"Filters", 27, cutTop, 90, 58, 13, paper, true);
         for (const auto& cut : cutKnobs) {
             const double n = displayed[cut.id];
             const bool active = cutEnabled(cut.id, n);
@@ -686,8 +731,8 @@ private:
                 if (hz >= 1000.0) swprintf_s(value, L"%.2f kHz", hz / 1000.0);
                 else swprintf_s(value, L"%.0f Hz", hz);
             }
-            label(canvas, cut.name, cut.x + 31, 488, 92, 20, 13, paper, true);
-            label(canvas, value, cut.x + 31, 507, 92, 20, 13, active && !off ? mint : muted);
+            label(canvas, cut.name, cut.x + 31, cutTop + 9, 92, 20, 13, paper, true);
+            label(canvas, value, cut.x + 31, cutTop + 28, 92, 20, 13, active && !off ? mint : muted);
         }
     }
 
@@ -733,7 +778,7 @@ private:
         canvas.ScaleTransform(area.right / static_cast<float>(width), area.bottom / static_cast<float>(height));
 
         finish(canvas, RectF(7, 7, 586, height - 14), 12, rail, Color(29, 41, 42), Color(17, 25, 26));
-        finish(canvas, RectF(11, 11, 578, 153), 8, Color(247, 241, 222),
+        finish(canvas, RectF(11, 11, 578, 185), 8, Color(247, 241, 222),
                Color(218, 220, 199), Color(170, 180, 159));
         Pen lightEdge(Color(126, 255, 252, 232), 1.f), divider(Color(166, 173, 152), 1.f);
         canvas.DrawLine(&lightEdge, 17.f, 13.f, 583.f, 13.f);
@@ -759,17 +804,18 @@ private:
             label(canvas, value, x + 17, 109, 96, 24, 14, inactive ? paper : mint, true, true, L"Consolas");
             label(canvas, names[i], x, 136, 130, 22, 13, ink, true, true);
         }
+        drawClipMeter(canvas, off);
         const wchar_t* const shapes[] { L"Soft", L"Hard" };
         const wchar_t* const modes[] { L"Off", L"2×", L"4×" };
-        label(canvas, L"Clip", 27, 179, 59, 31, 13, paper);
+        label(canvas, L"Clip", 27, modeRow, 59, 31, 13, paper);
         segmented(canvas, shape, shapes, 2, 86, 61, hasFocus, off);
-        label(canvas, L"Oversampling", 218, 179, 84, 31, 12, paper);
+        label(canvas, L"Oversampling", 218, modeRow, 84, 31, 12, paper);
         segmented(canvas, oversampling, modes, 3, 303, 56, hasFocus, off);
-        finish(canvas, RectF(490, 179, 82, 31), 9, off ? Color(86, 65, 43) : Color(54, 73, 72),
+        finish(canvas, RectF(490, modeRow, 82, 31), 9, off ? Color(86, 65, 43) : Color(54, 73, 72),
                off ? Color(59, 47, 31) : rail, hasFocus && focused == bypass ? mint : railEdge);
         const SolidBrush status(off ? amber : mint);
-        canvas.FillEllipse(&status, 500.f, 191.f, 6.f, 6.f);
-        label(canvas, off ? L"Bypassed" : L"Bypass", 509, 179, 60, 31, 12,
+        canvas.FillEllipse(&status, 500.f, modeRow + 12.f, 6.f, 6.f);
+        label(canvas, off ? L"Bypassed" : L"Bypass", 509, modeRow, 60, 31, 12,
               off ? amber : paper, true, true);
         drawResponse(canvas, hasFocus, off);
         Graphics target(dc);
@@ -786,6 +832,8 @@ private:
     int draggedBand = -1;
     double grabX = 0.0, grabY = 0.0, grabFrequency = 0.0, grabGain = 0.0;
     double displayRate = 48000.0;
+    double meterDb = 0.0;
+    ULONGLONG meterUpdated = 0, meterHeldUntil = 0;
 };
 
 } // namespace

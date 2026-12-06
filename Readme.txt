@@ -1,4 +1,4 @@
-Click Tamer 0.3.3
+Click Tamer 0.3.5
 Windows x64 VST3 audio effect
 
 INSTALL
@@ -37,6 +37,10 @@ Oversampling    Off (0 samples), 2x (20 samples), or 4x (40 samples).
 
 Drag knobs vertically. Shift slows dragging or scrolling. Double-click
 a knob to reset it. Arrow keys adjust the selected control.
+
+Reduction, below the main knobs, shows the peak level removed by the
+clipper across both channels, before inverse EQ, the output low-pass and
+Output gain. It holds briefly so you can see short hits. The bar spans 24 dB.
 
 TWO-BAND EMPHASIS
 

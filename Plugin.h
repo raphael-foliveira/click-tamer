@@ -16,9 +16,11 @@ public:
     Steinberg::IPlugView* PLUGIN_API createView(Steinberg::FIDString type) override;
     Steinberg::tresult PLUGIN_API notify(Steinberg::Vst::IMessage* message) override;
     double curveSampleRate() const { return sampleRate.load(std::memory_order_relaxed); }
+    double pollClipReduction();
 
 private:
     std::atomic<double> sampleRate {48000.0};
+    std::atomic<float> clipReduction {0.0f};
 };
 
 } // namespace click

@@ -20,6 +20,8 @@ const FUID processorId(0x2C771D4E, 0x8BD040DC, 0xA2E09F1F, 0x4A5A8B01);
 const FUID controllerId(0x362FAFF2, 0xDE94494C, 0xB16403C5, 0xDA330A73);
 constexpr std::array<const char*, 3> modeMessages { "ClickTamer.Off", "ClickTamer.2x", "ClickTamer.4x" };
 constexpr char curveRateMessage[] = "ClickTamer.CurveSampleRate";
+constexpr char clipMeterRequest[] = "ClickTamer.ClipMeterRequest";
+constexpr char clipMeterResponse[] = "ClickTamer.ClipMeterResponse";
 
 static bool readState(IBStream* state, Values& values)
 {
@@ -108,6 +110,16 @@ public:
                     return kResultOk;
                 }
             }
+            if (std::strcmp(message->getMessageID(), clipMeterRequest) == 0) {
+                if (auto reply = owned(allocateMessage())) {
+                    if (auto* attributes = reply->getAttributes()) {
+                        reply->setMessageID(clipMeterResponse);
+                        attributes->setFloat("Reduction", peakReduction.exchange(0.0f, std::memory_order_relaxed));
+                        return sendMessage(reply);
+                    }
+                }
+                return kResultFalse;
+            }
         }
         return AudioEffect::notify(message);
     }
@@ -133,6 +145,7 @@ public:
 
     tresult PLUGIN_API setProcessing(TBool processing) override
     {
+        peakReduction.store(0.0f, std::memory_order_relaxed);
         if (processing)
             engine.reset(snapshot());
         return kResultOk;
@@ -260,6 +273,12 @@ private:
                     outputSilence &= ~flag;
             }
         }
+        // Publish one peak per block. The editor polls it over the UI-thread
+        // connection; the audio callback never allocates or sends a message.
+        const auto peak = static_cast<float>(engine.takePeakReduction());
+        auto pendingPeak = peakReduction.load(std::memory_order_relaxed);
+        while (peak > pendingPeak &&
+               !peakReduction.compare_exchange_weak(pendingPeak, peak, std::memory_order_relaxed)) {}
         data.outputs[0].silenceFlags = outputSilence;
     }
 
@@ -279,6 +298,7 @@ private:
 
     Engine engine;
     AtomicValues parameters;
+    std::atomic<float> peakReduction {0.0f};
 };
 
 class ControlParameter final : public RangeParameter {
@@ -366,6 +386,16 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
 
 tresult PLUGIN_API Controller::notify(IMessage* message)
 {
+    if (message && message->getMessageID() && std::strcmp(message->getMessageID(), clipMeterResponse) == 0) {
+        double peak = 0.0;
+        if (auto* attributes = message->getAttributes()) {
+            if (attributes->getFloat("Reduction", peak) == kResultOk && std::isfinite(peak)) {
+                clipReduction.store(static_cast<float>(std::clamp(peak, 0.0, 1.0)), std::memory_order_relaxed);
+                return kResultOk;
+            }
+        }
+        return kResultFalse;
+    }
     if (message && message->getMessageID() && std::strcmp(message->getMessageID(), curveRateMessage) == 0) {
         double rate = 0.0;
         if (auto* attributes = message->getAttributes()) {
@@ -375,6 +405,12 @@ tresult PLUGIN_API Controller::notify(IMessage* message)
         return kResultOk;
     }
     return EditController::notify(message);
+}
+
+double Controller::pollClipReduction()
+{
+    sendMessageID(clipMeterRequest);
+    return clipReduction.exchange(0.0f, std::memory_order_relaxed);
 }
 
 tresult PLUGIN_API Controller::setComponentState(IBStream* state)
@@ -413,8 +449,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id, ParamValue value)
 
 BEGIN_FACTORY_DEF("Click Tamer", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(click::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "Click Tamer", Vst::kDistributable, "Fx|Distortion", "0.3.3", kVstVersionString,
+           "Click Tamer", Vst::kDistributable, "Fx|Distortion", "0.3.5", kVstVersionString,
            click::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(click::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "Click Tamer Controller", 0, "", "0.3.3", kVstVersionString, click::Controller::create)
+           "Click Tamer Controller", 0, "", "0.3.5", kVstVersionString, click::Controller::create)
 END_FACTORY

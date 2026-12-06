@@ -91,6 +91,38 @@ static void checkFilterOrder()
     }
 }
 
+static void checkClipMeter()
+{
+    Engine engine;
+    engine.prepare(48000);
+    for (const double mode : {0.0, 0.5, 1.0}) {
+        auto values = defaults;
+        values[oversampling] = mode;
+        values[shape] = 1.0;
+        values[threshold] = normalized(threshold, -6);
+        values[output] = 1.0;
+        values[lpFreq] = 0.0;
+        engine.reset(values);
+        for (int i = 0; i < 256; ++i)
+            engine.process(0, 0.1);
+        require(engine.takePeakReduction() == 0.0, "Output filtering and gain do not register as clipping");
+        for (int i = 0; i < 256; ++i)
+            engine.process(1, 1.0);
+        require(engine.takePeakReduction() > 0.0, "The onset of a clipped signal registers on the meter");
+        for (int i = 0; i < 128; ++i)
+            engine.process(1, 1.0);
+        const double peak = engine.takePeakReduction();
+        const double db = -20.0 * std::log10(1.0 - peak);
+        require(std::abs(db - 6.0) < 0.02, "Meter follows the steady-state internal level on the right channel");
+        require(engine.takePeakReduction() == 0.0, "Reading the meter clears the previous block peak");
+        values[bypass] = 1.0;
+        engine.reset(values);
+        for (int i = 0; i < 256; ++i)
+            engine.process(1, 1.0);
+        require(engine.takePeakReduction() == 0.0, "Bypass idles the clip meter");
+    }
+}
+
 int main()
 {
     require(softClip(0.75, 1.0) == 0.75, "The linear region ends at the start of the knee");
@@ -190,6 +222,7 @@ int main()
     advanced[bypass] = 1.0;
     require(std::abs(filteredTone(advanced, 20) - 1.0) < 1e-10, "Bypass skips the output cuts");
     checkFilterOrder();
+    checkClipMeter();
 
     auto sweep = defaults;
     sweep[eqMode] = 1.0;

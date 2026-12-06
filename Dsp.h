@@ -233,13 +233,16 @@ struct Settings {
 struct ClipFilter {
     std::array<FilterState, 2> preState, postState;
 
-    double correction(double sample, const Settings& settings)
+    double correction(double sample, const Settings& settings, double& peakReduction)
     {
         const double first = preState[0].process(sample, settings.pre[0]);
         const double pre = preState[1].process(first, settings.pre[1]);
         const double soft = softClip(pre, settings.limit);
         const double clipped = soft + settings.hard * (hardClip(pre, settings.limit) - soft);
         const double delta = clipped - pre;
+        // Measure only what the clipper removes, at its internal sample rate.
+        if (delta != 0.0 && settings.dry < 1.0 && std::abs(pre) > 0.0)
+            peakReduction = std::max(peakReduction, (1.0 - settings.dry) * std::abs(delta / pre));
         // H^-1(clip(Hx)) = x + H^-1(clip(Hx) - Hx).
         const double post = postState[1].process(delta, settings.inverse[1]);
         return postState[0].process(post, settings.inverse[0]);
@@ -274,10 +277,10 @@ struct NativeChannel {
     ClipFilter clip;
     OutputStage outputStage;
 
-    double process(double sample, const Settings& settings)
+    double process(double sample, const Settings& settings, double& peakReduction)
     {
         const double filtered = applyCut(highPass, sample, settings.cuts[0], settings.highPass);
-        const double correction = clip.correction(filtered, settings);
+        const double correction = clip.correction(filtered, settings, peakReduction);
         clip.clearSmallStates();
         return outputStage.process(sample, filtered + correction, settings);
     }
@@ -301,7 +304,8 @@ struct OversampledChannel {
     ClipFilter clip;
     OutputStage outputStage;
 
-    double process(double sample, const Settings& settings, const std::array<double, taps>& fir)
+    double process(double sample, const Settings& settings, const std::array<double, taps>& fir,
+                   double& peakReduction)
     {
         const double filtered = applyCut(highPass, sample, settings.cuts[0], settings.highPass);
         const auto delayed = delay[delayHead];
@@ -317,7 +321,7 @@ struct OversampledChannel {
                 upsampled += input[tap / ratio] * fir[tap];
             upsampled *= ratio;
 
-            const double post = clip.correction(upsampled, settings);
+            const double post = clip.correction(upsampled, settings, peakReduction);
 
             residualHead = (residualHead + taps - 1) % taps;
             residual[residualHead] = residual[residualHead + taps] = post;
@@ -369,6 +373,7 @@ public:
             case Oversampling::x4:  channels4 = {}; break;
         }
         current = settingsFor(values);
+        peakReduction = 0.0;
     }
 
     Oversampling oversamplingMode() const { return mode; }
@@ -406,10 +411,17 @@ public:
     double process(int channel, double input)
     {
         switch (mode) {
-            case Oversampling::x2: return channels2[channel].process(input, current, fir2);
-            case Oversampling::x4: return channels4[channel].process(input, current, fir4);
-            default: return native[channel].process(input, current);
+            case Oversampling::x2: return channels2[channel].process(input, current, fir2, peakReduction);
+            case Oversampling::x4: return channels4[channel].process(input, current, fir4, peakReduction);
+            default: return native[channel].process(input, current, peakReduction);
         }
+    }
+
+    double takePeakReduction()
+    {
+        const double peak = peakReduction;
+        peakReduction = 0.0;
+        return peak;
     }
 
 private:
@@ -435,7 +447,7 @@ private:
         value.a1 += smoothing * difference.a1;
         value.a2 += smoothing * difference.a2;
     }
-    double rate = 48000.0, smoothing = 0.0;
+    double rate = 48000.0, smoothing = 0.0, peakReduction = 0.0;
     Settings current;
     Oversampling mode = Oversampling::x4;
     using Channel2 = OversampledChannel<2, 20>;

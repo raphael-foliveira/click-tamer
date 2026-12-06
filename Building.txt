@@ -11,3 +11,7 @@ ctest --test-dir build -C Release --output-on-failure
 Pass an absolute VST3_SDK_PATH if the SDK is elsewhere. The Release build
 produces a ClickTamer.vst3 bundle under build/VST3/Release. The SDK's
 validator runs during the VST3 build.
+
+The project defaults to embedded MSVC debug information (/Z7). This avoids
+compiler PDB service errors such as C1902 during configuration. If an older
+build directory still fails its compiler check, configure in a fresh directory.
