@@ -21,6 +21,20 @@ const ViewRect initialRect(0, 0, width, height);
 const Color chassis(32, 42, 42), rail(35, 47, 48), railEdge(74, 88, 87);
 const Color paper(237, 231, 214), ink(37, 52, 51), muted(168, 187, 181);
 const Color accent(1, 103, 90), mint(158, 237, 215), amber(248, 199, 131);
+enum class ClipLight { off, green, yellow, amber, red };
+const Color clipLightColors[] {{33, 46, 44}, {76, 224, 129}, {245, 222, 83}, {255, 163, 75}, {244, 91, 81}};
+const double yellowReduction = 1.0 - gain(-1.0);
+const double amberReduction = 1.0 - gain(-3.0);
+const double redReduction = 1.0 - gain(-6.0);
+constexpr ULONGLONG clipLightHoldMs = 160;
+
+ClipLight clipLightFor(double reduction)
+{
+    if (reduction >= redReduction) return ClipLight::red;
+    if (reduction >= amberReduction) return ClipLight::amber;
+    if (reduction >= yellowReduction) return ClipLight::yellow;
+    return reduction > 0.0 ? ClipLight::green : ClipLight::off;
+}
 constexpr std::array<unsigned, 16> order {
     threshold, output, shape, oversampling, bypass, emphasisOn,
     aType, aFreq, aGain, aQ, bType, bFreq, bGain, bQ, hpFreq, lpFreq
@@ -199,8 +213,8 @@ public:
             return kResultFalse;
         }
         controller->pollClipReduction();
-        meterDb = 0.0;
-        meterUpdated = meterHeldUntil = GetTickCount64();
+        clipLight = ClipLight::off;
+        clipLightHeldUntil = 0;
         SetTimer(window, 1, 40, nullptr);
         return CPluginView::attached(parent, type);
     }
@@ -249,7 +263,7 @@ private:
             case WM_ERASEBKGND:
                 return 1;
             case WM_TIMER:
-                updateClipMeter();
+                updateClipLight();
                 if (displayRate != controller->curveSampleRate())
                     invalidate();
                 for (unsigned id = 0; id < parameterCount; ++id) {
@@ -557,44 +571,33 @@ private:
             InvalidateRect(window, nullptr, FALSE);
     }
 
-    void updateClipMeter()
+    void updateClipLight()
     {
         const auto now = GetTickCount64();
-        const double peak = controller->pollClipReduction();
-        const double db = -20.0 * std::log10(std::max(0.001, 1.0 - peak));
-        const double old = meterDb;
-        if (controller->getParamNormalized(bypass) >= 0.5) {
-            meterDb = 0.0;
-            meterHeldUntil = now;
-        } else if (db >= meterDb) {
-            meterDb = db;
-            meterHeldUntil = now + 120;
-        } else if (now > meterHeldUntil) {
-            const auto releaseMs = now - std::max(meterUpdated, meterHeldUntil);
-            meterDb = std::max(db, meterDb - 0.024 * releaseMs);
+        const auto next = clipLightFor(controller->pollClipReduction());
+        const auto old = clipLight;
+        if (controller->getParamNormalized(bypass) >= 0.5)
+            clipLight = ClipLight::off;
+        else if (next >= clipLight || now >= clipLightHeldUntil) {
+            clipLight = next;
+            clipLightHeldUntil = now + clipLightHoldMs;
         }
-        meterUpdated = now;
-        if (meterDb != old)
+        if (clipLight != old)
             invalidate();
     }
 
-    void drawClipMeter(Graphics& canvas, bool off) const
+    void drawClipLight(Graphics& canvas, bool off) const
     {
-        constexpr float left = 195, top = 174, trackWidth = 211, trackHeight = 9;
-        const Color meterInk(245, 169, 98);
-        const auto db = off ? 0.0 : meterDb;
-        label(canvas, L"Reduction", 118, 167, 71, 23, 13, ink, true);
-        rounded(canvas, left, top, trackWidth, trackHeight, 6, Color(21, 33, 35), railEdge);
-        const auto fill = trackWidth * static_cast<float>(std::min(1.0, db / 24.0));
-        if (fill > 0.0f) {
-            SolidBrush reduction(meterInk);
-            canvas.FillRectangle(&reduction, left + 1.f, top + 1.f, std::max(0.f, fill - 2.f), trackHeight - 2.f);
+        constexpr float x = width / 2.f, y = 178;
+        const auto state = off ? ClipLight::off : clipLight;
+        const auto color = clipLightColors[static_cast<unsigned>(state)];
+        if (state != ClipLight::off) {
+            SolidBrush glow(Color(65, color.GetR(), color.GetG(), color.GetB()));
+            canvas.FillEllipse(&glow, x - 11, y - 11, 22.f, 22.f);
         }
-        wchar_t readout[20] {};
-        if (db >= 0.05) swprintf_s(readout, L"−%.1f dB", db);
-        else swprintf_s(readout, L"0.0 dB");
-        label(canvas, readout, 417, 167, 65, 23, 13, db >= 0.05 ? Color(124, 65, 18) : ink,
-              true, true, L"Consolas");
+        SolidBrush bezel(ink), led(color);
+        canvas.FillEllipse(&bezel, x - 8, y - 8, 16.f, 16.f);
+        canvas.FillEllipse(&led, x - 6, y - 6, 12.f, 12.f);
     }
 
     void segmented(Graphics& canvas, unsigned id, const wchar_t* const* labels, int count,
@@ -804,7 +807,7 @@ private:
             label(canvas, value, x + 17, 109, 96, 24, 14, inactive ? paper : mint, true, true, L"Consolas");
             label(canvas, names[i], x, 136, 130, 22, 13, ink, true, true);
         }
-        drawClipMeter(canvas, off);
+        drawClipLight(canvas, off);
         const wchar_t* const shapes[] { L"Soft", L"Hard" };
         const wchar_t* const modes[] { L"Off", L"2×", L"4×" };
         label(canvas, L"Clip", 27, modeRow, 59, 31, 13, paper);
@@ -832,8 +835,8 @@ private:
     int draggedBand = -1;
     double grabX = 0.0, grabY = 0.0, grabFrequency = 0.0, grabGain = 0.0;
     double displayRate = 48000.0;
-    double meterDb = 0.0;
-    ULONGLONG meterUpdated = 0, meterHeldUntil = 0;
+    ClipLight clipLight = ClipLight::off;
+    ULONGLONG clipLightHeldUntil = 0;
 };
 
 } // namespace

@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.25)
 if(NOT DEFINED CMAKE_MSVC_DEBUG_INFORMATION_FORMAT)
     set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
 endif()
-project(ClickTamer VERSION 0.3.5 LANGUAGES C CXX)
+project(ClickTamer VERSION 0.3.6 LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "This build uses a native Windows editor.")
