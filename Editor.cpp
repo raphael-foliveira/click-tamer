@@ -44,6 +44,7 @@ constexpr std::array<float, 2> knobCenters {162.f, 438.f};
 constexpr std::array<const wchar_t*, 4> typeNames {L"Off", L"Low shelf", L"Bell", L"High shelf"};
 constexpr float modeRow = 211, responseTop = 248;
 constexpr float plotLeft = 55, plotTop = responseTop + 48, plotWidth = 509, plotHeight = 151;
+constexpr int plotRangeDb = static_cast<int>(2 * bandGainLimitDb);
 constexpr float bandRow = responseTop + 222, controlHeight = 30;
 constexpr float cutTop = responseTop + 263, cutCenterY = cutTop + 29;
 const RectF emphasisSwitch(113, responseTop + 9, 52, 25);
@@ -510,7 +511,11 @@ private:
         return nearest;
     }
 
-    static float plotY(double db) { return plotTop + plotHeight * static_cast<float>((36.0 - db) / 72.0); }
+    static float plotY(double db)
+    {
+        const auto bounded = std::clamp(db, -double(plotRangeDb), double(plotRangeDb));
+        return plotTop + plotHeight * static_cast<float>((plotRangeDb - bounded) / (2 * plotRangeDb));
+    }
 
     double logicalX(int x) const
     {
@@ -642,7 +647,7 @@ private:
         SolidBrush gridBack(Color(21, 33, 35));
         canvas.FillRectangle(&gridBack, plot);
         Pen grid(Color(48, 67, 69), 1.0f), zero(Color(86, 112, 108), 1.25f);
-        for (int db = -36; db <= 36; db += 12) {
+        for (int db = -plotRangeDb; db <= plotRangeDb; db += 12) {
             const float y = plotY(db);
             canvas.DrawLine(db == 0 ? &zero : &grid, plotLeft, y, plotLeft + plotWidth, y);
             wchar_t tick[16] {};
@@ -668,12 +673,12 @@ private:
             const float x = plotLeft + plotWidth * static_cast<float>(f);
             const double db = responseDb(filters.sections[0], filters.rate, hz)
                             + responseDb(filters.sections[1], filters.rate, hz);
-            before[i] = {x, plotY(std::clamp(db, -36.0, 36.0))};
-            after[i] = {x, plotY(std::clamp(-db, -36.0, 36.0))};
+            before[i] = {x, plotY(db)};
+            after[i] = {x, plotY(-db)};
             if (showCuts) {
                 const double cutDb = (highPass ? responseDb(cuts[0], displayRate, hz) : 0.0)
                                    + (lowPass ? responseDb(cuts[1], displayRate, hz) : 0.0);
-                cutsLine[i] = {x, plotY(std::clamp(cutDb, -36.0, 36.0))};
+                cutsLine[i] = {x, plotY(cutDb)};
             }
         }
         Pen edge(graphEdge);

@@ -12,6 +12,7 @@ enum Parameter : unsigned {
     hpOn, hpFreq, lpOn, lpFreq, emphasisOn, parameterCount
 };
 constexpr double pi = 3.14159265358979323846;
+constexpr double bandGainLimitDb = 24.0;
 inline double fromLog(double n, double lo, double hi) { return lo * std::pow(hi / lo, n); }
 inline double toLog(double x, double lo, double hi) { return std::log(std::max(lo, x) / lo) / std::log(hi / lo); }
 inline const std::array<double, parameterCount> defaults {
@@ -50,7 +51,7 @@ inline double plain(unsigned id, double normalized)
         case threshold: return normalized * 36.0 - 36.0;
         case frequency: return 1000.0 * std::pow(12.0, normalized);
         case output:    return normalized * 24.0 - 12.0;
-        case aGain: case bGain: return normalized * 36.0 - 18.0;
+        case aGain: case bGain: return (2.0 * normalized - 1.0) * bandGainLimitDb;
         case aFreq: case bFreq: return fromLog(normalized, 20, 20000);
         case aQ: case bQ:       return fromLog(normalized, 0.25, 8);
         case hpFreq:            return fromLog(normalized, 20, 2000);
@@ -66,7 +67,7 @@ inline double normalized(unsigned id, double value)
         case threshold: return (value + 36.0) / 36.0;
         case frequency: return std::log(std::max(1000.0, value) / 1000.0) / std::log(12.0);
         case output:    return (value + 12.0) / 24.0;
-        case aGain: case bGain: return (value + 18.0) / 36.0;
+        case aGain: case bGain: return (value / bandGainLimitDb + 1.0) * 0.5;
         case aFreq: case bFreq: return toLog(value, 20, 20000);
         case aQ: case bQ:       return toLog(value, 0.25, 8);
         case hpFreq:            return toLog(value, 20, 2000);

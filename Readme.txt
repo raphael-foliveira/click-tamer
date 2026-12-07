@@ -1,4 +1,4 @@
-Click Tamer 0.3.6
+Click Tamer 0.3.7
 Windows x64 VST3 audio effect
 
 INSTALL
@@ -49,7 +49,7 @@ keeping both bands' settings and the high-pass and low-pass filters.
 
 Band A defaults to a low shelf at 250 Hz and band B to a high shelf at
 3.50 kHz. Both start at 0 dB. Each band can be Off, Low Shelf, Bell,
-or High Shelf, with ±18 dB gain and a range of 20 Hz to 20 kHz.
+or High Shelf, with ±24 dB gain and a range of 20 Hz to 20 kHz.
 Bell bands also have Q, which controls how wide the adjustment is.
 
 Drag A or B horizontally for frequency and vertically for gain. Shift

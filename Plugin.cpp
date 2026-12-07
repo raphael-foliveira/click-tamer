@@ -29,7 +29,7 @@ static bool readState(IBStream* state, Values& values)
         return false;
     IBStreamer stream(state, kLittleEndian);
     int32 version = 0;
-    if (!stream.readInt32(version) || version < 1 || version > 5)
+    if (!stream.readInt32(version) || version < 1 || version > 6)
         return false;
     values = defaults;
     const unsigned count = version == 1 ? oversampling : version == 2 ? eqMode
@@ -41,6 +41,10 @@ static bool readState(IBStream* state, Values& values)
         value = std::clamp(value, 0.0, 1.0);
     }
     values[oversampling] = static_cast<unsigned>(modeFor(values[oversampling])) * 0.5;
+    if (version < 6) {
+        for (const auto& ids : bands)
+            values[ids.gain] = normalized(ids.gain, 36.0 * values[ids.gain] - 18.0);
+    }
     if (version <= 2 || (version == 3 && values[eqMode] < 0.5))
         migrateQuickShelf(values);
     if (version < 5) {
@@ -157,7 +161,7 @@ public:
             return kInvalidArgument;
         IBStreamer stream(state, kLittleEndian);
         const auto values = snapshot();
-        return stream.writeInt32(5) && stream.writeDoubleArray(values.data(), parameterCount)
+        return stream.writeInt32(6) && stream.writeDoubleArray(values.data(), parameterCount)
             ? kResultOk : kResultFalse;
     }
 
@@ -370,8 +374,8 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context)
     parameters.addParameter(STR16("Legacy Mode"), nullptr, 1, defaults[eqMode], legacyFlags, eqMode);
     addChoice(STR16("Band A Type"), aType, {STR16("Off"), STR16("Low Shelf"), STR16("Bell"), STR16("High Shelf")});
     addChoice(STR16("Band B Type"), bType, {STR16("Off"), STR16("Low Shelf"), STR16("Bell"), STR16("High Shelf")});
-    parameters.addParameter(new ControlParameter(STR16("Band A Gain"), aGain, STR16("dB"), -18, 18));
-    parameters.addParameter(new ControlParameter(STR16("Band B Gain"), bGain, STR16("dB"), -18, 18));
+    parameters.addParameter(new ControlParameter(STR16("Band A Gain"), aGain, STR16("dB"), -bandGainLimitDb, bandGainLimitDb));
+    parameters.addParameter(new ControlParameter(STR16("Band B Gain"), bGain, STR16("dB"), -bandGainLimitDb, bandGainLimitDb));
     parameters.addParameter(new ControlParameter(STR16("Band A Frequency"), aFreq, STR16("Hz"), 20, 20000));
     parameters.addParameter(new ControlParameter(STR16("Band B Frequency"), bFreq, STR16("Hz"), 20, 20000));
     parameters.addParameter(new ControlParameter(STR16("Band A Q"), aQ, nullptr, 0.25, 8));
@@ -449,8 +453,8 @@ tresult PLUGIN_API Controller::setParamNormalized(ParamID id, ParamValue value)
 
 BEGIN_FACTORY_DEF("Click Tamer", "", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(click::processorId), PClassInfo::kManyInstances, kVstAudioEffectClass,
-           "Click Tamer", Vst::kDistributable, "Fx|Distortion", "0.3.6", kVstVersionString,
+           "Click Tamer", Vst::kDistributable, "Fx|Distortion", "0.3.7", kVstVersionString,
            click::Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(click::controllerId), PClassInfo::kManyInstances, kVstComponentControllerClass,
-           "Click Tamer Controller", 0, "", "0.3.6", kVstVersionString, click::Controller::create)
+           "Click Tamer Controller", 0, "", "0.3.7", kVstVersionString, click::Controller::create)
 END_FACTORY
