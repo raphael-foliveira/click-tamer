@@ -26,7 +26,7 @@ jobs:
           -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=-
       - name: Build and validate
         run: |
-          cmake --build build --config Release --target ClickTamer ClickTamerDspTests --parallel 3
+          cmake --build build --config Release --target ClickTamer ClickTamerDspTests ClickTamerEditorMacTests --parallel 3
           ctest --test-dir build -C Release --output-on-failure
       - name: Package Universal VST3
         run: |

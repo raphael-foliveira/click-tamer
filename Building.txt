@@ -22,7 +22,7 @@ Use Xcode and CMake 3.25 or later. Run the same SDK clone command above,
 then configure a Universal VST3 for Apple silicon and Intel:
 
 cmake -S . -B build -G Xcode -DVST3_SDK_PATH="$PWD/vst3sdk" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=-
-cmake --build build --config Release --target ClickTamer ClickTamerDspTests --parallel 3
+cmake --build build --config Release --target ClickTamer ClickTamerDspTests ClickTamerEditorMacTests --parallel 3
 ctest --test-dir build -C Release --output-on-failure
 
 The bundle is build/VST3/Release/ClickTamer.vst3. The macOS GitHub
