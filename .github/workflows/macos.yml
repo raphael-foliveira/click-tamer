@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Fetch Steinberg VST3 SDK
@@ -22,6 +22,7 @@ jobs:
           cmake -S . -B build -G Xcode
           -DVST3_SDK_PATH="$PWD/vst3sdk"
           -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DSMTG_BUILD_UNIVERSAL_BINARY=OFF
           -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=-
       - name: Build and validate

@@ -66,13 +66,14 @@ if(BUILD_TESTING)
     target_compile_features(ClickTamerDspTests PRIVATE cxx_std_17)
     add_test(NAME ClickTamerDspTests COMMAND ClickTamerDspTests)
     if(APPLE)
+        find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
         add_executable(ClickTamerEditorMacTests EditorMacTests.mm
             "${VST3_SDK_PATH}/public.sdk/source/vst/hosting/module_mac.mm")
         set_target_properties(ClickTamerEditorMacTests PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
         set_source_files_properties(EditorMacTests.mm
             "${VST3_SDK_PATH}/public.sdk/source/vst/hosting/module_mac.mm"
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-        target_link_libraries(ClickTamerEditorMacTests PRIVATE sdk_hosting ${APPKIT_FRAMEWORK})
+        target_link_libraries(ClickTamerEditorMacTests PRIVATE sdk_hosting ${COCOA_FRAMEWORK})
         add_test(NAME ClickTamerEditorMacTests COMMAND ClickTamerEditorMacTests "$<TARGET_BUNDLE_DIR:ClickTamer>")
     endif()
 endif()
