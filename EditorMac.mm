@@ -96,7 +96,7 @@ void line(NSPoint a, NSPoint b, NSColor* ink)
     return self;
 }
 
-- (void)addSlider:(Parameter)id label:(NSString*)label x:(CGFloat)x y:(CGFloat)y length:(CGFloat)length
+- (void)addSlider:(click::Parameter)id label:(NSString*)label x:(CGFloat)x y:(CGFloat)y length:(CGFloat)length
 {
     NSSlider* slider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, length, 22)];
     slider.minValue = 0;
@@ -112,7 +112,7 @@ void line(NSPoint a, NSPoint b, NSColor* ink)
     [self addSubview:readout];
 }
 
-- (void)addSegments:(Parameter)id names:(NSArray<NSString*>*)names frame:(NSRect)frame
+- (void)addSegments:(click::Parameter)id names:(NSArray<NSString*>*)names frame:(NSRect)frame
 {
     NSSegmentedControl* control = [NSSegmentedControl segmentedControlWithLabels:names
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(controlChanged:)];
@@ -130,7 +130,7 @@ void line(NSPoint a, NSPoint b, NSColor* ink)
     [self addSlider:ids.q label:index ? @"Band B Q" : @"Band A Q" x:x + 127 y:463 length:109];
 }
 
-- (void)registerControl:(NSControl*)control forParameter:(Parameter)id
+- (void)registerControl:(NSControl*)control forParameter:(click::Parameter)id
 {
     control.tag = id;
     control.target = self;
@@ -139,7 +139,7 @@ void line(NSPoint a, NSPoint b, NSColor* ink)
     [self addSubview:control];
 }
 
-- (void)setParameter:(Parameter)id value:(double)value
+- (void)setParameter:(click::Parameter)id value:(double)value
 {
     value = std::clamp(value, 0.0, 1.0);
     _controller->setParamNormalized(id, value);
@@ -148,7 +148,7 @@ void line(NSPoint a, NSPoint b, NSColor* ink)
 
 - (void)controlChanged:(NSControl*)sender
 {
-    const auto id = static_cast<Parameter>(sender.tag);
+    const auto id = static_cast<click::Parameter>(sender.tag);
     double value = sender.doubleValue;
     if ([sender isKindOfClass:NSSegmentedControl.class]) {
         NSSegmentedControl* seg = (NSSegmentedControl*)sender;
