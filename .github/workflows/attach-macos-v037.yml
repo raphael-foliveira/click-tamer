@@ -1,0 +1,31 @@
+name: Attach the tested v0.3.7 macOS preview
+
+on:
+  push:
+    branches: [macos-v037-asset]
+
+permissions: {}
+
+jobs:
+  attach:
+    if: github.repository == 'raphael-foliveira/click-tamer'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClickTamer-macOS-Universal
+          path: dist
+          run-id: 48027816803
+          github-token: ${{ github.token }}
+      - name: Attach preview ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=dist/ClickTamer-macOS-Universal-Preview.zip
+          unzip -tq "$asset"
+          sha256sum "$asset"
+          gh release upload v0.3.7 "$asset" --repo "$GITHUB_REPOSITORY"
+          gh release view v0.3.7 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
