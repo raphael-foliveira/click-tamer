@@ -1,0 +1,61 @@
+name: macOS VST3
+
+on:
+  push:
+    branches: [main, macos-preview]
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch Steinberg VST3 SDK
+        run: git clone --depth 1 --recursive --shallow-submodules --branch v3.8.0_build_66 https://github.com/steinbergmedia/vst3sdk.git vst3sdk
+      - name: Configure Universal build
+        run: >
+          cmake -S . -B build -G Xcode
+          -DVST3_SDK_PATH="$PWD/vst3sdk"
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=-
+      - name: Build and validate
+        run: |
+          cmake --build build --config Release --target ClickTamer ClickTamerDspTests --parallel 3
+          ctest --test-dir build -C Release --output-on-failure
+      - name: Package Universal VST3
+        run: |
+          bundle="build/VST3/Release/ClickTamer.vst3"
+          lipo -verify_arch arm64 x86_64 "$bundle/Contents/MacOS/ClickTamer"
+          codesign --force --sign - "$bundle"
+          codesign --verify --strict "$bundle"
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$bundle/Contents/Info.plist")"
+          mkdir -p dist
+          ditto -c -k --keepParent "$bundle" "dist/ClickTamer-${version}-macOS-Universal-Preview.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClickTamer-macOS-Universal
+          path: dist/*.zip
+          if-no-files-found: error
+
+  attach-to-release:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClickTamer-macOS-Universal
+          path: dist
+      - name: Attach build to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" dist/*.zip --repo "$GITHUB_REPOSITORY"
