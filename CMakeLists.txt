@@ -74,6 +74,7 @@ if(BUILD_TESTING)
             "${VST3_SDK_PATH}/public.sdk/source/vst/hosting/module_mac.mm"
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(ClickTamerEditorMacTests PRIVATE sdk_hosting ${COCOA_FRAMEWORK})
-        add_test(NAME ClickTamerEditorMacTests COMMAND ClickTamerEditorMacTests "$<TARGET_BUNDLE_DIR:ClickTamer>")
+        get_target_property(click_tamer_bundle ClickTamer SMTG_PLUGIN_PACKAGE_PATH)
+        add_test(NAME ClickTamerEditorMacTests COMMAND ClickTamerEditorMacTests "${click_tamer_bundle}")
     endif()
 endif()
