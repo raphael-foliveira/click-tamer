@@ -34,9 +34,8 @@ jobs:
           bundle="build/VST3/Release/ClickTamer.vst3"
           lipo "$bundle/Contents/MacOS/ClickTamer" -verify_arch arm64 x86_64
           codesign --verify --strict "$bundle"
-          version="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["Version"])' < "$bundle/Contents/Resources/moduleinfo.json")"
           mkdir -p dist
-          ditto -c -k --keepParent "$bundle" "dist/ClickTamer-${version}-macOS-Universal-Preview.zip"
+          ditto -c -k --keepParent "$bundle" dist/ClickTamer-macOS-Universal-Preview.zip
       - uses: actions/upload-artifact@v4
         with:
           name: ClickTamer-macOS-Universal
